@@ -1,0 +1,13 @@
+
+{
+  "id": "/",
+  "name": "VEXORA",
+  "short_name": "VEXORA",
+  "description": "Free professional video editing app",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#09090F",
+  "background_color": "#09090F"
+}
