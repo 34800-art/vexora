@@ -1,0 +1,26 @@
+{
+  "background_color": "#ffffff",
+  "description": "Cross-platform professional video editing and motion graphics studio with real-time effects, multitrack timeline, keyframes, and video export.",
+  "dir": "ltr",
+  "display": "standalone",
+  "name": "VEXORA",
+  "orientation": "any",
+  "scope": "/",
+  "short_name": "VEXORA",
+  "start_url": "/",
+  "theme_color": "rgb(255, 255, 255)",
+  "icons": [
+    {
+      "src": "https://vexora-6zjw.netlify.app/favicon.ico",
+      "type": "image/x-icon",
+      "isSquare": false,
+      "isPng": false,
+      "isWebp": false,
+      "isJpg": false,
+      "width": 0,
+      "is512x512": false,
+      "is256x256": false,
+      "is192x192": false
+    }
+  ]
+}
