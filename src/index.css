@@ -1,0 +1,135 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --vx-bg: #f5f6fa;
+  --vx-surface: #ffffff;
+  --vx-surface-2: #eceef5;
+  --vx-surface-3: #e2e5ef;
+  --vx-border: rgba(15, 23, 42, 0.1);
+  --vx-text: #0e111a;
+  --vx-text-muted: #52596d;
+  --vx-accent: #7c3aed;
+  --vx-accent-blue: #2563eb;
+  --vx-timeline-bg: #e7eaf3;
+  --vx-track-bg: #f1f3f9;
+  --vx-ui-scale: 1;
+}
+
+.dark {
+  --vx-bg: #08080c;
+  --vx-surface: #111118;
+  --vx-surface-2: #171722;
+  --vx-surface-3: #1f1f2e;
+  --vx-border: rgba(255, 255, 255, 0.08);
+  --vx-text: #f4f5f8;
+  --vx-text-muted: #9398ab;
+  --vx-accent: #8b5cf6;
+  --vx-accent-blue: #3b82f6;
+  --vx-timeline-bg: #0c0c12;
+  --vx-track-bg: #12121a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--vx-bg);
+  color: var(--vx-text);
+  font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+h1, h2, h3, .font-display {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom precision scrollbars for studio panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(139, 92, 246, 0.28);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.5);
+}
+
+/* Precision range sliders */
+input[type="range"].vx-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--vx-surface-3);
+  outline: none;
+}
+
+input[type="range"].vx-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, var(--vx-accent), var(--vx-accent-blue));
+  border: 2px solid #ffffff;
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+input[type="range"].vx-slider-touch {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--vx-surface-3);
+  outline: none;
+}
+
+input[type="range"].vx-slider-touch::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, var(--vx-accent), var(--vx-accent-blue));
+  border: 2px solid #ffffff;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.vx-reduce-motion *,
+.vx-reduce-motion *::before,
+.vx-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
