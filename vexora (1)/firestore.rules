@@ -1,0 +1,521 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == '34800@sint-eduardus.net'
+      );
+    }
+
+    function isValidProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'username', 'displayName', 'followersCount', 'followingCount', 'templatesCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'username', 'displayName', 'bio', 'avatarUrl',
+        'followersCount', 'followingCount', 'templatesCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.username is string && data.username.size() >= 2 && data.username.size() <= 40 &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+      (!('bio' in data) || (data.bio is string && data.bio.size() <= 300)) &&
+      (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 60000)) &&
+      data.followersCount is int && data.followersCount >= 0 &&
+      data.followingCount is int && data.followingCount >= 0 &&
+      data.templatesCount is int && data.templatesCount >= 0 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateAccount(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'termsAcceptedAt', 'privacyAcceptedAt',
+        'notificationPrefs', 'recentWatchedIds', 'recentUsedIds', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.email is string && data.email.size() <= 180 &&
+      (!('termsAcceptedAt' in data) || data.termsAcceptedAt is timestamp) &&
+      (!('privacyAcceptedAt' in data) || data.privacyAcceptedAt is timestamp) &&
+      (!('notificationPrefs' in data) || data.notificationPrefs is map) &&
+      (!('recentWatchedIds' in data) || (
+        data.recentWatchedIds is list && data.recentWatchedIds.size() <= 30 &&
+        (data.recentWatchedIds.size() == 0 || (data.recentWatchedIds[0] is string && data.recentWatchedIds[0].size() <= 128))
+      )) &&
+      (!('recentUsedIds' in data) || (
+        data.recentUsedIds is list && data.recentUsedIds.size() <= 30 &&
+        (data.recentUsedIds.size() == 0 || (data.recentUsedIds[0] is string && data.recentUsedIds[0].size() <= 128))
+      )) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidTemplate(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'description', 'category', 'tags', 'visibility', 'status',
+        'creatorId', 'creatorUsername', 'duration', 'width', 'height', 'aspectRatio',
+        'requiredMediaCount', 'requiredSlots', 'effectsUsed', 'transitionsUsed',
+        'projectSpec', 'likesCount', 'commentsCount', 'usageCount', 'favoritesCount',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'name', 'description', 'category', 'tags', 'visibility', 'status',
+        'creatorId', 'creatorUsername', 'creatorAvatarUrl',
+        'coverImageUrl', 'previewVideoUrl', 'duration', 'width', 'height', 'aspectRatio',
+        'requiredMediaCount', 'requiredSlots', 'audioTitle', 'audioArtist',
+        'effectsUsed', 'transitionsUsed', 'projectSpec',
+        'likesCount', 'commentsCount', 'usageCount', 'favoritesCount',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+      data.description is string && data.description.size() <= 500 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+      data.tags is list && data.tags.size() <= 10 &&
+      (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40)) &&
+      data.visibility in ['public', 'private'] &&
+      data.status in ['active', 'flagged', 'removed'] &&
+      isValidId(data.creatorId) &&
+      data.creatorUsername is string && data.creatorUsername.size() >= 1 && data.creatorUsername.size() <= 40 &&
+      (!('creatorAvatarUrl' in data) || (data.creatorAvatarUrl is string && data.creatorAvatarUrl.size() <= 60000)) &&
+      (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 120000)) &&
+      (!('previewVideoUrl' in data) || (data.previewVideoUrl is string && data.previewVideoUrl.size() <= 2000)) &&
+      data.duration is number && data.duration > 0 && data.duration <= 600 &&
+      data.width is int && data.width >= 120 && data.width <= 7680 &&
+      data.height is int && data.height >= 120 && data.height <= 4320 &&
+      data.aspectRatio is string && data.aspectRatio.size() >= 1 && data.aspectRatio.size() <= 16 &&
+      data.requiredMediaCount is int && data.requiredMediaCount >= 0 && data.requiredMediaCount <= 20 &&
+      data.requiredSlots is list && data.requiredSlots.size() <= 20 &&
+      (data.requiredSlots.size() == 0 || data.requiredSlots[0] is map) &&
+      (!('audioTitle' in data) || (data.audioTitle is string && data.audioTitle.size() <= 100)) &&
+      (!('audioArtist' in data) || (data.audioArtist is string && data.audioArtist.size() <= 100)) &&
+      data.effectsUsed is list && data.effectsUsed.size() <= 25 &&
+      (data.effectsUsed.size() == 0 || (data.effectsUsed[0] is string && data.effectsUsed[0].size() <= 60)) &&
+      data.transitionsUsed is list && data.transitionsUsed.size() <= 25 &&
+      (data.transitionsUsed.size() == 0 || (data.transitionsUsed[0] is string && data.transitionsUsed[0].size() <= 60)) &&
+      data.projectSpec is map &&
+      data.projectSpec.keys().hasAll(['settings', 'tracks', 'clips']) &&
+      data.projectSpec.tracks is list && data.projectSpec.tracks.size() <= 20 &&
+      data.projectSpec.clips is list && data.projectSpec.clips.size() <= 120 &&
+      data.likesCount is int && data.likesCount >= 0 &&
+      data.commentsCount is int && data.commentsCount >= 0 &&
+      data.usageCount is int && data.usageCount >= 0 &&
+      data.favoritesCount is int && data.favoritesCount >= 0 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll([
+        'id', 'templateId', 'authorId', 'authorUsername', 'text',
+        'parentCommentId', 'likesCount', 'pinned', 'edited', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'templateId', 'authorId', 'authorUsername', 'authorAvatarUrl', 'text',
+        'parentCommentId', 'likesCount', 'pinned', 'edited', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.templateId) &&
+      isValidId(data.authorId) &&
+      data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 40 &&
+      (!('authorAvatarUrl' in data) || (data.authorAvatarUrl is string && data.authorAvatarUrl.size() <= 60000)) &&
+      data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+      data.parentCommentId is string && data.parentCommentId.size() <= 128 &&
+      data.likesCount is int && data.likesCount >= 0 &&
+      data.pinned is bool &&
+      data.edited is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'id', 'recipientId', 'actorId', 'actorUsername', 'type', 'message', 'read', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'recipientId', 'actorId', 'actorUsername', 'type', 'templateId', 'templateName', 'message', 'read', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.recipientId) &&
+      isValidId(data.actorId) &&
+      data.actorUsername is string && data.actorUsername.size() >= 1 && data.actorUsername.size() <= 40 &&
+      data.type in ['like', 'comment', 'reply', 'follow', 'creator_reply', 'publish', 'moderation'] &&
+      (!('templateId' in data) || (data.templateId is string && data.templateId.size() <= 128)) &&
+      (!('templateName' in data) || (data.templateName is string && data.templateName.size() <= 80)) &&
+      data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
+      data.read is bool &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll([
+        'id', 'reporterId', 'targetType', 'targetId', 'reason', 'details', 'status', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'reporterId', 'targetType', 'targetId', 'reason', 'details', 'status', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.reporterId) &&
+      data.targetType in ['template', 'comment', 'user'] &&
+      data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+      data.reason in ['spam', 'abuse', 'copyright', 'other'] &&
+      data.details is string && data.details.size() <= 400 &&
+      data.status in ['open', 'reviewed', 'resolved'] &&
+      data.createdAt is timestamp;
+    }
+
+    // Connection probe document
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Admin registry (managed out-of-band in console)
+    match /admins/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    // Public Creator Profiles (no PII)
+    match /profiles/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if resource.data.uid is string;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidProfile(incoming()) &&
+        incoming().uid == uid &&
+        incoming().followersCount == 0 &&
+        incoming().followingCount == 0 &&
+        incoming().templatesCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isValidProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Owner edits profile metadata
+          (request.auth.uid == uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'bio', 'avatarUrl', 'updatedAt'])) ||
+          // Action 2: Owner updates templatesCount when publishing or deleting a template
+          (request.auth.uid == uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['templatesCount', 'updatedAt']) &&
+            (incoming().templatesCount == existing().templatesCount + 1 || incoming().templatesCount == existing().templatesCount - 1)) ||
+          // Action 3: Owner updates followingCount synchronously with follow doc
+          (request.auth.uid == uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['followingCount', 'updatedAt']) &&
+            (incoming().followingCount == existing().followingCount + 1 || incoming().followingCount == existing().followingCount - 1)) ||
+          // Action 4: Verified follower updates creator's followersCount atomically with follow doc
+          (incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt']) && (
+            (incoming().followersCount == existing().followersCount + 1 &&
+              existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + uid))) ||
+            (incoming().followersCount == existing().followersCount - 1 &&
+              !existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + uid)))
+          ))
+        );
+
+      allow delete: if false;
+    }
+
+    // Private User Account PII & Preferences
+    match /users/{uid}/private/{docId} {
+      allow get: if isSignedIn() && isValidId(uid) && isValidId(docId) && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidId(uid) && isValidId(docId) &&
+        request.auth.uid == uid &&
+        docId == 'account' &&
+        isValidPrivateAccount(incoming()) &&
+        incoming().uid == uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(uid) && isValidId(docId) &&
+        request.auth.uid == uid &&
+        docId == 'account' &&
+        isValidPrivateAccount(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'termsAcceptedAt', 'privacyAcceptedAt', 'notificationPrefs', 'recentWatchedIds', 'recentUsedIds', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // User Favorites Bookmarks
+    match /users/{uid}/favorites/{templateId} {
+      allow get: if isSignedIn() && isValidId(uid) && isValidId(templateId) && request.auth.uid == uid;
+      allow list: if isSignedIn() && request.auth.uid == uid && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) && isValidId(templateId) &&
+        request.auth.uid == uid &&
+        incoming().keys().hasAll(['userId', 'templateId', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'templateId', 'createdAt']) &&
+        incoming().userId == uid &&
+        incoming().templateId == templateId &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/templates/$(templateId));
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(uid) && isValidId(templateId) && request.auth.uid == uid;
+    }
+
+    // Community Templates
+    match /templates/{templateId} {
+      allow get: if isValidId(templateId) && (
+        existing().visibility == 'public' ||
+        (isSignedIn() && existing().creatorId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if existing().visibility == 'public' ||
+        (isSignedIn() && existing().creatorId == request.auth.uid) ||
+        isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(templateId) &&
+        isValidTemplate(incoming()) &&
+        incoming().id == templateId &&
+        incoming().creatorId == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().likesCount == 0 &&
+        incoming().commentsCount == 0 &&
+        incoming().usageCount == 0 &&
+        incoming().favoritesCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(templateId) &&
+        isValidTemplate(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().creatorId == existing().creatorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Creator updates template details or project structure
+          (request.auth.uid == existing().creatorId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'category', 'tags', 'visibility', 'coverImageUrl',
+              'previewVideoUrl', 'audioTitle', 'audioArtist', 'duration', 'width', 'height',
+              'aspectRatio', 'requiredMediaCount', 'requiredSlots', 'effectsUsed',
+              'transitionsUsed', 'projectSpec', 'updatedAt'
+            ])) ||
+          // Action 2: Atomic Like/Unlike increment/decrement paired with likes subcollection
+          (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) && (
+            (incoming().likesCount == existing().likesCount + 1 &&
+              existsAfter(/databases/$(database)/documents/templates/$(templateId)/likes/$(request.auth.uid))) ||
+            (incoming().likesCount == existing().likesCount - 1 &&
+              !existsAfter(/databases/$(database)/documents/templates/$(templateId)/likes/$(request.auth.uid)))
+          )) ||
+          // Action 3: Atomic Favorite/Unfavorite increment/decrement paired with user favorites
+          (incoming().diff(existing()).affectedKeys().hasOnly(['favoritesCount', 'updatedAt']) && (
+            (incoming().favoritesCount == existing().favoritesCount + 1 &&
+              existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/favorites/$(templateId))) ||
+            (incoming().favoritesCount == existing().favoritesCount - 1 &&
+              !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/favorites/$(templateId)))
+          )) ||
+          // Action 4: Comment counter increment/decrement
+          (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt']) &&
+            (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1)) ||
+          // Action 5: Template usage tracking increment
+          (incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) &&
+            incoming().usageCount == existing().usageCount + 1) ||
+          // Action 6: Admin moderation override
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'visibility', 'updatedAt']))
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(templateId) &&
+        (existing().creatorId == request.auth.uid || isAdmin());
+
+      // Deduplicated Template Likes
+      match /likes/{userId} {
+        allow get: if isSignedIn() && isValidId(templateId) && isValidId(userId) && request.auth.uid == userId;
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(templateId) && isValidId(userId) &&
+          request.auth.uid == userId &&
+          incoming().keys().hasAll(['userId', 'templateId', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'templateId', 'createdAt']) &&
+          incoming().userId == userId &&
+          incoming().templateId == templateId &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/templates/$(templateId)) &&
+          getAfter(/databases/$(database)/documents/templates/$(templateId)).data.likesCount ==
+            get(/databases/$(database)/documents/templates/$(templateId)).data.likesCount + 1;
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(templateId) && isValidId(userId) && request.auth.uid == userId;
+      }
+
+      // Template Comments & Replies
+      match /comments/{commentId} {
+        allow get: if isValidId(templateId) && isValidId(commentId) && (
+          get(/databases/$(database)/documents/templates/$(templateId)).data.visibility == 'public' ||
+          (isSignedIn() && get(/databases/$(database)/documents/templates/$(templateId)).data.creatorId == request.auth.uid) ||
+          isAdmin()
+        );
+        allow list: if resource.data.templateId == templateId && (
+          get(/databases/$(database)/documents/templates/$(templateId)).data.visibility == 'public' ||
+          (isSignedIn() && get(/databases/$(database)/documents/templates/$(templateId)).data.creatorId == request.auth.uid) ||
+          isAdmin()
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(templateId) && isValidId(commentId) &&
+          isValidComment(incoming()) &&
+          incoming().id == commentId &&
+          incoming().templateId == templateId &&
+          incoming().authorId == request.auth.uid &&
+          incoming().likesCount == 0 &&
+          incoming().pinned == false &&
+          incoming().edited == false &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/templates/$(templateId));
+
+        allow update: if isVerifiedUser() &&
+          isValidId(templateId) && isValidId(commentId) &&
+          isValidComment(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().templateId == existing().templateId &&
+          incoming().authorId == existing().authorId &&
+          incoming().parentCommentId == existing().parentCommentId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            // Author edits comment text
+            (request.auth.uid == existing().authorId &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'updatedAt']) &&
+              incoming().edited == true) ||
+            // Template creator pins/unpins comment
+            (get(/databases/$(database)/documents/templates/$(templateId)).data.creatorId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt'])) ||
+            // Comment like counter update paired with subcollection write
+            (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) && (
+              (incoming().likesCount == existing().likesCount + 1 &&
+                existsAfter(/databases/$(database)/documents/templates/$(templateId)/comments/$(commentId)/likes/$(request.auth.uid))) ||
+              (incoming().likesCount == existing().likesCount - 1 &&
+                !existsAfter(/databases/$(database)/documents/templates/$(templateId)/comments/$(commentId)/likes/$(request.auth.uid)))
+            ))
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(templateId) && isValidId(commentId) && (
+            existing().authorId == request.auth.uid ||
+            get(/databases/$(database)/documents/templates/$(templateId)).data.creatorId == request.auth.uid ||
+            isAdmin()
+          );
+
+        // Comment Likes
+        match /likes/{userId} {
+          allow get: if isSignedIn() && isValidId(templateId) && isValidId(commentId) && isValidId(userId) && request.auth.uid == userId;
+          allow list: if false;
+          allow create: if isVerifiedUser() &&
+            isValidId(templateId) && isValidId(commentId) && isValidId(userId) &&
+            request.auth.uid == userId &&
+            incoming().keys().hasAll(['userId', 'commentId', 'createdAt']) &&
+            incoming().keys().hasOnly(['userId', 'commentId', 'createdAt']) &&
+            incoming().userId == userId &&
+            incoming().commentId == commentId &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/templates/$(templateId)/comments/$(commentId));
+          allow update: if false;
+          allow delete: if isVerifiedUser() && isValidId(templateId) && isValidId(commentId) && isValidId(userId) && request.auth.uid == userId;
+        }
+      }
+    }
+
+    // Creator Follow Relationships
+    match /follows/{followId} {
+      allow get: if isSignedIn() && isValidId(followId) && (
+        resource == null ||
+        existing().followerId == request.auth.uid ||
+        existing().creatorId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        resource.data.followerId == request.auth.uid ||
+        resource.data.creatorId == request.auth.uid
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(followId) &&
+        incoming().keys().hasAll(['followerId', 'creatorId', 'createdAt']) &&
+        incoming().keys().hasOnly(['followerId', 'creatorId', 'createdAt']) &&
+        isValidId(incoming().followerId) &&
+        isValidId(incoming().creatorId) &&
+        incoming().followerId == request.auth.uid &&
+        incoming().followerId != incoming().creatorId &&
+        followId == request.auth.uid + '_' + incoming().creatorId &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/profiles/$(incoming().creatorId));
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(followId) && existing().followerId == request.auth.uid;
+    }
+
+    // Community Notifications
+    match /notifications/{notifId} {
+      allow get: if isSignedIn() && isValidId(notifId) && existing().recipientId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.recipientId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(notifId) &&
+        isValidNotification(incoming()) &&
+        incoming().id == notifId &&
+        incoming().actorId == request.auth.uid &&
+        incoming().read == false &&
+        incoming().createdAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(notifId) &&
+        isValidNotification(incoming()) &&
+        existing().recipientId == request.auth.uid &&
+        incoming().id == existing().id &&
+        incoming().recipientId == existing().recipientId &&
+        incoming().actorId == existing().actorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isSignedIn() && isValidId(notifId) && existing().recipientId == request.auth.uid;
+    }
+
+    // Content & Copyright Reports
+    match /reports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidReport(incoming()) &&
+        incoming().id == reportId &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'open' &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(reportId) &&
+        isValidReport(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin();
+    }
+  }
+}

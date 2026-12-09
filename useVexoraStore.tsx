@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import { ConfirmOptions, ToastItem } from '../components/CommonUI';
 import { getFilterDefinition } from '../data/filtersCatalog';
 import { BUILTIN_PRESETS } from '../data/presetsAndTemplates';
 import { createEffectDefaultParams, getEffectDefinition } from '../effects/effectRegistry';
 import { ensureMediaLoaded, importMediaFile, releaseMediaFromMemory } from '../engine/mediaLoader';
+import { auth, signInWithGoogleForCommunity } from '../firebase';
 import {
   clearAutosaveSnapshot,
   deleteCustomPresetFromDb,
@@ -20,6 +22,16 @@ import {
   saveSettingsToDb,
   serializeProjectFile,
 } from '../storage/indexedDb';
+import {
+  FREE_PREMIUM_STATUS,
+  PremiumConfig,
+  PremiumStatus,
+  VEXORA_GUMROAD_CHECKOUT_URL,
+  fetchPremiumConfig,
+  fetchPremiumStatus,
+  verifyGumroadPurchase,
+  verifyPremiumLicense,
+} from '../storage/premiumService';
 import { getTransitionDefinition } from '../transitions/transitionRegistry';
 import {
   BlendMode,
@@ -88,6 +100,9 @@ interface VexoraContextValue {
 
   currentTime: number;
   setCurrentTime: React.Dispatch<React.SetStateAction<number>>;
+  subscribePlayhead: (cb: (t: number) => void) => () => void;
+  emitPlayheadTime: (t: number) => void;
+  getPlayheadTime: () => number;
   isPlaying: boolean;
   setIsPlaying: React.Dispatch<React.SetStateAction<boolean>>;
   playbackRate: number;
@@ -118,6 +133,7 @@ interface VexoraContextValue {
   canRedo: boolean;
   undo: () => void;
   redo: () => void;
+  pushUndoSnapshot: (snapshotBeforeDrag: Project) => void;
 
   toasts: ToastItem[];
   notify: (message: string, type?: ToastItem['type']) => void;
@@ -158,11 +174,14 @@ interface VexoraContextValue {
   deleteTrack: (trackId: string) => void;
 
   updateClip: (clipId: string, updater: (clip: Clip) => Clip, recordHistory?: boolean) => void;
+  batchMoveClips: (moves: { clipId: string; startTime: number; trackId?: string }[], recordHistory?: boolean) => void;
   splitClipAtPlayhead: (clipId?: string) => void;
   deleteClipById: (clipId?: string, ripple?: boolean) => void;
   duplicateClipById: (clipId?: string) => void;
   copySelectedClip: () => void;
+  cutSelectedClip: () => void;
   pasteCopiedClip: () => void;
+  hasCopiedClips: boolean;
   freezeFrameAtPlayhead: (clipId?: string) => void;
   removeTimelineGaps: () => void;
 
@@ -214,10 +233,36 @@ interface VexoraContextValue {
   deleteKeyframeFromClip: (clipId: string, propKey: string, kfId: string) => void;
   duplicateKeyframes: (clipId: string, items: { propKey: string; kfId: string }[]) => void;
   deleteKeyframesBatch: (clipId: string, items: { propKey: string; kfId: string }[]) => void;
+  moveKeyframesBatch: (
+    clipId: string,
+    items: { propKey: string; kfId: string }[],
+    deltaTimeSec: number,
+    deltaValue?: number,
+    recordHistory?: boolean
+  ) => void;
   jumpToAdjacentKeyframe: (clipId: string, dir: 'prev' | 'next') => void;
   copyKeyframesFromClip: (clipId: string) => void;
   pasteKeyframesToClip: (clipId: string) => void;
   hasCopiedKeyframes: boolean;
+  copyPropertyKeyframes: (clipId: string, propKey: string) => void;
+  pastePropertyKeyframes: (clipId: string, targetPropKey: string) => void;
+  hasCopiedPropertyKeyframes: boolean;
+  copiedPropertySource: string | null;
+
+  // VEXORA Premium Pass
+  authUser: User | null;
+  premiumStatus: PremiumStatus;
+  premiumConfig: PremiumConfig;
+  premiumLoading: boolean;
+  premiumModalOpen: boolean;
+  premiumTriggerReason: string | null;
+  openPremiumModal: (reason?: string) => void;
+  closePremiumModal: () => void;
+  signInForPremium: () => Promise<void>;
+  refreshPremiumStatus: () => Promise<void>;
+  verifyPurchaseAutomatically: (options?: { saleId?: string; silent?: boolean }) => Promise<PremiumStatus>;
+  verifyAndUnlockPremium: (licenseKey: string) => Promise<void>;
+  ensurePremiumAccess: (featureLabel?: string) => boolean;
 }
 
 const VexoraContext = createContext<VexoraContextValue | null>(null);
@@ -252,7 +297,35 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [selectedEffectId, setSelectedEffectId] = useState<string | null>(null);
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
 
-  const [currentTime, setCurrentTime] = useState(0);
+  const [currentTime, setCurrentTimeRaw] = useState(0);
+  const playheadTimeRef = useRef(0);
+  const playheadListenersRef = useRef<Set<(t: number) => void>>(new Set());
+
+  const subscribePlayhead = useCallback((cb: (t: number) => void) => {
+    playheadListenersRef.current.add(cb);
+    return () => {
+      playheadListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const emitPlayheadTime = useCallback((t: number) => {
+    playheadTimeRef.current = t;
+    playheadListenersRef.current.forEach((cb) => cb(t));
+  }, []);
+
+  const getPlayheadTime = useCallback(() => playheadTimeRef.current, []);
+
+  const setCurrentTime: React.Dispatch<React.SetStateAction<number>> = useCallback((valOrUpdater) => {
+    setCurrentTimeRaw((prev) => {
+      const base = playheadTimeRef.current;
+      const next = typeof valOrUpdater === 'function' ? (valOrUpdater as (p: number) => number)(base) : valOrUpdater;
+      const safe = Math.max(0, Number.isFinite(next) ? next : prev);
+      playheadTimeRef.current = safe;
+      playheadListenersRef.current.forEach((cb) => cb(safe));
+      return safe;
+    });
+  }, []);
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [timelineZoom, setTimelineZoom] = useState(60);
@@ -267,18 +340,37 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [undoStack, setUndoStack] = useState<Project[]>([]);
   const [redoStack, setRedoStack] = useState<Project[]>([]);
-  const [copiedClip, setCopiedClip] = useState<Clip | null>(null);
+  const [copiedClips, setCopiedClips] = useState<Clip[]>([]);
   const [copiedEffects, setCopiedEffects] = useState<EffectInstance[]>([]);
   const [copiedKeyframes, setCopiedKeyframes] = useState<Record<string, Keyframe[]> | null>(null);
+  const [copiedPropKeyframes, setCopiedPropKeyframes] = useState<{ sourceProp: string; keyframes: Keyframe[] } | null>(null);
   const [selectedKeyframeIds, setSelectedKeyframeIds] = useState<string[]>([]);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmOptions | null>(null);
 
+  const [authUser, setAuthUser] = useState<User | null>(auth.currentUser);
+  const [premiumStatus, setPremiumStatus] = useState<PremiumStatus>(FREE_PREMIUM_STATUS);
+  const [premiumConfig, setPremiumConfig] = useState<PremiumConfig>({
+    priceUsd: 3,
+    priceDisplay: '$3',
+    productName: 'VEXORA Premium Pass',
+    checkoutUrl: VEXORA_GUMROAD_CHECKOUT_URL,
+    configured: true,
+    autoVerificationAvailable: false,
+    licenseApiConfigured: true,
+  });
+  const [premiumLoading, setPremiumLoading] = useState(false);
+  const [premiumModalOpen, setPremiumModalOpen] = useState(false);
+  const [premiumTriggerReason, setPremiumTriggerReason] = useState<string | null>(null);
+
   const settingsRef = useRef<VexoraSettings>(settings);
   settingsRef.current = settings;
   const projectRef = useRef<Project | null>(null);
   projectRef.current = project;
+  const premiumStatusRef = useRef<PremiumStatus>(premiumStatus);
+  premiumStatusRef.current = premiumStatus;
+  const pendingSaleIdRef = useRef<string | null>(null);
 
   const setSelectedClipId = useCallback((id: string | null) => {
     setSelectedClipIdState(id);
@@ -415,6 +507,135 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   useEffect(() => {
+    // Capture optional Gumroad redirect sale_id (never trusts query params to unlock without server API check)
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const returnedSaleId = (params.get('sale_id') || params.get('order_id') || '').trim();
+      if (returnedSaleId) {
+        pendingSaleIdRef.current = returnedSaleId;
+      }
+      if (params.has('sale_id') || params.has('order_id') || params.has('purchased')) {
+        params.delete('sale_id');
+        params.delete('order_id');
+        params.delete('purchased');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
+
+    fetchPremiumConfig().then(setPremiumConfig).catch(() => {});
+    const unsub = onAuthStateChanged(auth, async (u) => {
+      setAuthUser(u);
+      if (!u) {
+        setPremiumStatus(FREE_PREMIUM_STATUS);
+        return;
+      }
+      setPremiumLoading(true);
+      try {
+        const token = await u.getIdToken();
+        const saleId = pendingSaleIdRef.current;
+        pendingSaleIdRef.current = null;
+        const st = saleId
+          ? await verifyGumroadPurchase(token, saleId)
+          : await fetchPremiumStatus(token);
+        setPremiumStatus(st);
+      } catch {
+        setPremiumStatus(FREE_PREMIUM_STATUS);
+      } finally {
+        setPremiumLoading(false);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const openPremiumModal = useCallback((reason?: string) => {
+    setPremiumTriggerReason(reason || null);
+    setPremiumModalOpen(true);
+  }, []);
+
+  const closePremiumModal = useCallback(() => {
+    setPremiumModalOpen(false);
+    setPremiumTriggerReason(null);
+  }, []);
+
+  const signInForPremium = useCallback(async () => {
+    try {
+      await signInWithGoogleForCommunity();
+      notify('Signed in! Verifying VEXORA Premium Pass status...', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Google Sign-In cancelled.', 'error');
+    }
+  }, [notify]);
+
+  const verifyPurchaseAutomatically = useCallback(async (options?: { saleId?: string; silent?: boolean }): Promise<PremiumStatus> => {
+    const user = auth.currentUser;
+    if (!user) {
+      if (!options?.silent) {
+        notify('Please sign in with Google to verify your Gumroad purchase.', 'info');
+      }
+      return FREE_PREMIUM_STATUS;
+    }
+    setPremiumLoading(true);
+    try {
+      const token = await user.getIdToken();
+      const st = await verifyGumroadPurchase(token, options?.saleId);
+      setPremiumStatus(st);
+      if (st.unlocked && !options?.silent) {
+        notify('VEXORA Premium Pass verified and unlocked!', 'success');
+      }
+      return st;
+    } finally {
+      setPremiumLoading(false);
+    }
+  }, [notify]);
+
+  const refreshPremiumStatus = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) {
+      setPremiumStatus(FREE_PREMIUM_STATUS);
+      return;
+    }
+    setPremiumLoading(true);
+    try {
+      const token = await user.getIdToken(true);
+      const st = await verifyGumroadPurchase(token);
+      setPremiumStatus(st);
+      if (st.unlocked) {
+        notify('VEXORA Premium Pass is active on your account.', 'success');
+      } else if (!st.message) {
+        notify('No active Gumroad purchase found yet for this email.', 'info');
+      }
+    } finally {
+      setPremiumLoading(false);
+    }
+  }, [notify]);
+
+  const verifyAndUnlockPremium = useCallback(async (licenseKey: string) => {
+    const user = auth.currentUser;
+    if (!user) {
+      throw new Error('Please sign in with Google before verifying your license key.');
+    }
+    setPremiumLoading(true);
+    try {
+      const token = await user.getIdToken();
+      const st = await verifyPremiumLicense(token, licenseKey);
+      setPremiumStatus(st);
+      if (st.unlocked) {
+        notify('VEXORA Premium Pass unlocked!', 'success');
+      }
+    } finally {
+      setPremiumLoading(false);
+    }
+  }, [notify]);
+
+  const ensurePremiumAccess = useCallback((featureLabel?: string) => {
+    if (premiumStatusRef.current.unlocked) return true;
+    openPremiumModal(featureLabel);
+    return false;
+  }, [openPremiumModal]);
+
+  useEffect(() => {
     const root = document.documentElement;
     if (settings.general.theme === 'dark') {
       root.classList.add('dark');
@@ -485,6 +706,11 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const next = updater(prev);
       return { ...next, updatedAt: Date.now() };
     });
+  }, []);
+
+  const pushUndoSnapshot = useCallback((snapshotBeforeDrag: Project) => {
+    setUndoStack((u) => [...u.slice(-59), snapshotBeforeDrag]);
+    setRedoStack([]);
   }, []);
 
   const undo = useCallback(() => {
@@ -905,6 +1131,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!projectRef.current) return;
     const def = getTransitionDefinition(transitionId);
     if (!def) return;
+    if (def.isPremium && !ensurePremiumAccess(`Transition: ${def.name}`)) return;
     const id = generateId('clp');
     commitProjectChange((p) => {
       const { track, tracks } = ensureTrackForType(p, 'transition');
@@ -929,7 +1156,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
     setSelectedClipId(id);
     notify(`Added "${def.name}" transition clip.`, 'success');
-  }, [commitProjectChange, currentTime, notify, setSelectedClipId]);
+  }, [commitProjectChange, currentTime, ensurePremiumAccess, notify, setSelectedClipId]);
 
   const addTrack = useCallback((type: TrackType) => {
     commitProjectChange((p) => {
@@ -983,8 +1210,29 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }), recordHistory);
   }, [commitProjectChange]);
 
+  const batchMoveClips = useCallback(
+    (moves: { clipId: string; startTime: number; trackId?: string }[], recordHistory = true) => {
+      if (moves.length === 0) return;
+      const moveMap = new Map(moves.map((m) => [m.clipId, m]));
+      commitProjectChange((p) => ({
+        ...p,
+        clips: p.clips.map((c) => {
+          const mv = moveMap.get(c.id);
+          if (!mv) return c;
+          return {
+            ...c,
+            startTime: Math.max(0, mv.startTime),
+            trackId: mv.trackId !== undefined ? mv.trackId : c.trackId,
+          };
+        }),
+      }), recordHistory);
+    },
+    [commitProjectChange]
+  );
+
   const splitClipAtPlayhead = useCallback((clipId?: string) => {
     if (!projectRef.current) return;
+    const playT = playheadTimeRef.current;
     const targetId = clipId || selectedClipId;
     const target = projectRef.current.clips.find((c) => c.id === targetId);
     if (!target) {
@@ -995,7 +1243,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       notify('Unlock the clip before splitting.', 'info');
       return;
     }
-    const splitLocal = currentTime - target.startTime;
+    const splitLocal = playT - target.startTime;
     if (splitLocal <= 0.08 || splitLocal >= target.duration - 0.08) {
       notify('Move the playhead inside the selected clip to split it.', 'info');
       return;
@@ -1005,7 +1253,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const right: Clip = {
       ...structuredClone(target),
       id: generateId('clp'),
-      startTime: currentTime,
+      startTime: playT,
       duration: target.duration - splitLocal,
       sourceStart: target.sourceStart + splitLocal * (target.speed || 1),
     };
@@ -1016,66 +1264,102 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }));
     setSelectedClipId(right.id);
     notify('Split clip at playhead.', 'success');
-  }, [selectedClipId, currentTime, commitProjectChange, notify, setSelectedClipId]);
+  }, [selectedClipId, commitProjectChange, notify, setSelectedClipId]);
 
   const deleteClipById = useCallback((clipId?: string, ripple = false) => {
-    const id = clipId || selectedClipId;
-    if (!id || !projectRef.current) return;
-    const target = projectRef.current.clips.find((c) => c.id === id);
-    if (!target) return;
+    if (!projectRef.current) return;
+    const idsToDelete = clipId
+      ? [clipId]
+      : selectedClipIds.length > 0
+        ? selectedClipIds
+        : selectedClipId
+          ? [selectedClipId]
+          : [];
+    if (idsToDelete.length === 0) return;
+    const delSet = new Set(idsToDelete);
+    const targets = projectRef.current.clips.filter((c) => delSet.has(c.id));
+    if (targets.length === 0) return;
 
     commitProjectChange((p) => {
-      let nextClips = p.clips.filter((c) => c.id !== id);
+      let nextClips = p.clips.filter((c) => !delSet.has(c.id));
       if (ripple) {
-        nextClips = nextClips.map((c) =>
-          c.trackId === target.trackId && c.startTime > target.startTime
-            ? { ...c, startTime: Math.max(0, c.startTime - target.duration) }
-            : c
-        );
+        // Compute total removed duration per track strictly ahead of downstream clips
+        nextClips = nextClips.map((c) => {
+          const shift = targets
+            .filter((t) => t.trackId === c.trackId && c.startTime > t.startTime)
+            .reduce((acc, t) => acc + t.duration, 0);
+          return shift > 0 ? { ...c, startTime: Math.max(0, c.startTime - shift) } : c;
+        });
       }
       return { ...p, clips: nextClips };
     });
-    if (selectedClipId === id) {
+    if (!clipId || delSet.has(selectedClipId || '')) {
       setSelectedClipId(null);
       setSelectedEffectId(null);
     }
-  }, [selectedClipId, commitProjectChange, setSelectedClipId]);
+  }, [selectedClipId, selectedClipIds, commitProjectChange, setSelectedClipId]);
 
   const duplicateClipById = useCallback((clipId?: string) => {
-    const id = clipId || selectedClipId;
-    if (!id || !projectRef.current) return;
-    const orig = projectRef.current.clips.find((c) => c.id === id);
-    if (!orig) return;
-    const copy: Clip = {
+    const ids = clipId
+      ? [clipId]
+      : selectedClipIds.length > 0
+        ? selectedClipIds
+        : selectedClipId
+          ? [selectedClipId]
+          : [];
+    if (ids.length === 0 || !projectRef.current) return;
+    const origs = projectRef.current.clips.filter((c) => ids.includes(c.id));
+    if (origs.length === 0) return;
+    const copies: Clip[] = origs.map((orig) => ({
       ...structuredClone(orig),
       id: generateId('clp'),
       name: `${orig.name} Copy`,
       startTime: orig.startTime + orig.duration,
-    };
-    commitProjectChange((p) => ({ ...p, clips: [...p.clips, copy] }));
-    setSelectedClipId(copy.id);
-  }, [selectedClipId, commitProjectChange, setSelectedClipId]);
+    }));
+    commitProjectChange((p) => ({ ...p, clips: [...p.clips, ...copies] }));
+    setSelectedClipIdState(copies[0].id);
+    setSelectedClipIds(copies.map((c) => c.id));
+  }, [selectedClipId, selectedClipIds, commitProjectChange]);
 
   const copySelectedClip = useCallback(() => {
-    if (!selectedClipId || !projectRef.current) return;
-    const clip = projectRef.current.clips.find((c) => c.id === selectedClipId);
-    if (clip) {
-      setCopiedClip(structuredClone(clip));
-      notify(`Copied "${clip.name}"`, 'info');
-    }
-  }, [selectedClipId, notify]);
+    if (!projectRef.current) return;
+    const ids = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : [];
+    const clips = projectRef.current.clips.filter((c) => ids.includes(c.id));
+    if (clips.length === 0) return;
+    setCopiedClips(clips.map((c) => structuredClone(c)));
+    notify(clips.length === 1 ? `Copied "${clips[0].name}"` : `Copied ${clips.length} clips`, 'info');
+  }, [selectedClipId, selectedClipIds, notify]);
+
+  const cutSelectedClip = useCallback(() => {
+    if (!projectRef.current) return;
+    const ids = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : [];
+    const clips = projectRef.current.clips.filter((c) => ids.includes(c.id));
+    if (clips.length === 0) return;
+    setCopiedClips(clips.map((c) => structuredClone(c)));
+    const delSet = new Set(ids);
+    commitProjectChange((p) => ({
+      ...p,
+      clips: p.clips.filter((c) => !delSet.has(c.id)),
+    }));
+    setSelectedClipId(null);
+    setSelectedEffectId(null);
+    notify(clips.length === 1 ? `Cut "${clips[0].name}"` : `Cut ${clips.length} clips`, 'info');
+  }, [selectedClipId, selectedClipIds, commitProjectChange, notify, setSelectedClipId]);
 
   const pasteCopiedClip = useCallback(() => {
-    if (!copiedClip || !projectRef.current) return;
-    const pasted: Clip = {
-      ...structuredClone(copiedClip),
+    if (copiedClips.length === 0 || !projectRef.current) return;
+    const minStart = Math.min(...copiedClips.map((c) => c.startTime));
+    const anchorT = playheadTimeRef.current;
+    const pastedList: Clip[] = copiedClips.map((c) => ({
+      ...structuredClone(c),
       id: generateId('clp'),
-      startTime: currentTime,
-    };
-    commitProjectChange((p) => ({ ...p, clips: [...p.clips, pasted] }));
-    setSelectedClipId(pasted.id);
-    notify(`Pasted "${pasted.name}"`, 'info');
-  }, [copiedClip, currentTime, commitProjectChange, notify, setSelectedClipId]);
+      startTime: Math.max(0, anchorT + (c.startTime - minStart)),
+    }));
+    commitProjectChange((p) => ({ ...p, clips: [...p.clips, ...pastedList] }));
+    setSelectedClipIdState(pastedList[0].id);
+    setSelectedClipIds(pastedList.map((c) => c.id));
+    notify(pastedList.length === 1 ? `Pasted "${pastedList[0].name}"` : `Pasted ${pastedList.length} clips`, 'info');
+  }, [copiedClips, commitProjectChange, notify]);
 
   const freezeFrameAtPlayhead = useCallback((clipId?: string) => {
     const id = clipId || selectedClipId;
@@ -1113,6 +1397,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const addEffectToClip = useCallback((clipId: string, effectId: string) => {
     const def = getEffectDefinition(effectId);
     if (!def) return;
+    if (def.isPremium && !ensurePremiumAccess(`Effect: ${def.name}`)) return;
     const instance: EffectInstance = {
       id: generateId('ef'),
       effectId: def.id,
@@ -1132,12 +1417,13 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         recentEffects: [effectId, ...s.recentEffects.filter((x) => x !== effectId)].slice(0, 16),
       };
     });
-  }, [updateClip, updateSettings]);
+  }, [ensurePremiumAccess, updateClip, updateSettings]);
 
   const addEffectLayer = useCallback((effectId: string, target?: EffectTargetConfig, duration?: number) => {
     if (!projectRef.current) return;
     const def = getEffectDefinition(effectId);
     if (!def) return;
+    if (def.isPremium && !ensurePremiumAccess(`Effect Layer: ${def.name}`)) return;
     const clipId = generateId('clp');
     const effId = generateId('ef');
     const refClip = selectedClipId ? projectRef.current.clips.find((c) => c.id === selectedClipId) : undefined;
@@ -1178,7 +1464,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         : s
     );
     notify(`Added separate "${def.name}" Effect track layer.`, 'success');
-  }, [commitProjectChange, currentTime, notify, selectedClipId, selectedClipIds, setSelectedClipId, updateSettings]);
+  }, [commitProjectChange, currentTime, ensurePremiumAccess, notify, selectedClipId, selectedClipIds, setSelectedClipId, updateSettings]);
 
   const updateEffectParam = useCallback((clipId: string, effectInstanceId: string, key: string, val: number | boolean | string) => {
     updateClip(clipId, (c) => ({
@@ -1285,6 +1571,8 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const addFilterToClip = useCallback((clipId: string, filterId: string, intensityOverride?: number) => {
+    const def = getFilterDefinition(filterId);
+    if (def?.isPremium && !ensurePremiumAccess(`Filter: ${def.name}`)) return;
     const inst = makeFilterInstance(filterId, intensityOverride);
     if (!inst) return;
     updateClip(clipId, (c) => ({
@@ -1292,10 +1580,12 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       filters: [...(c.filters || []), inst],
     }));
     notify(`Applied filter "${inst.name}" (${inst.intensity}%) to clip.`, 'success');
-  }, [notify, updateClip]);
+  }, [ensurePremiumAccess, notify, updateClip]);
 
   const addFilterLayer = useCallback((filterId: string, target?: EffectTargetConfig, duration?: number, intensityOverride?: number) => {
     if (!projectRef.current) return;
+    const def = getFilterDefinition(filterId);
+    if (def?.isPremium && !ensurePremiumAccess(`Filter Layer: ${def.name}`)) return;
     const inst = makeFilterInstance(filterId, intensityOverride);
     if (!inst) return;
     const clipId = generateId('clp');
@@ -1323,7 +1613,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
     setSelectedClipId(clipId);
     notify(`Added separate "${inst.name}" Filter track layer.`, 'success');
-  }, [commitProjectChange, currentTime, notify, selectedClipId, selectedClipIds, setSelectedClipId]);
+  }, [commitProjectChange, currentTime, ensurePremiumAccess, notify, selectedClipId, selectedClipIds, setSelectedClipId]);
 
   const updateFilterOnClip = useCallback((clipId: string, filterInstanceId: string, patch: Partial<FilterInstance>) => {
     updateClip(clipId, (c) => ({
@@ -1360,6 +1650,8 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateClip]);
 
   const applyPresetToClip = useCallback((clipId: string, preset: EffectPreset) => {
+    const usesPremium = preset.isPremium || preset.effects.some((e) => getEffectDefinition(e.effectId)?.isPremium);
+    if (usesPremium && !ensurePremiumAccess(`Preset: ${preset.name}`)) return;
     updateClip(clipId, (c) => ({
       ...c,
       effects: [
@@ -1368,7 +1660,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ],
     }));
     notify(`Applied preset "${preset.name}"`, 'success');
-  }, [updateClip, notify]);
+  }, [ensurePremiumAccess, updateClip, notify]);
 
   const saveClipEffectsAsPreset = useCallback(async (clipId: string, name: string, category: string) => {
     const clip = projectRef.current?.clips.find((c) => c.id === clipId);
@@ -1594,10 +1886,47 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     notify(`Deleted ${items.length} keyframe(s).`, 'info');
   }, [notify, updateClip]);
 
+  const moveKeyframesBatch = useCallback(
+    (
+      clipId: string,
+      items: { propKey: string; kfId: string }[],
+      deltaTimeSec: number,
+      deltaValue = 0,
+      recordHistory = false
+    ) => {
+      if (items.length === 0) return;
+      const moveSet = new Set(items.map((x) => x.kfId));
+      updateClip(
+        clipId,
+        (c) => {
+          const nextMap = { ...c.keyframes };
+          for (const pk of Object.keys(nextMap)) {
+            const arr = nextMap[pk];
+            if (!arr || !arr.some((k) => moveSet.has(k.id))) continue;
+            nextMap[pk] = arr
+              .map((k) =>
+                moveSet.has(k.id)
+                  ? {
+                      ...k,
+                      time: clamp(k.time + deltaTimeSec, 0, c.duration),
+                      value: deltaValue !== 0 ? Number((k.value + deltaValue).toFixed(3)) : k.value,
+                    }
+                  : k
+              )
+              .sort((a, b) => a.time - b.time);
+          }
+          return { ...c, keyframes: nextMap };
+        },
+        recordHistory
+      );
+    },
+    [updateClip]
+  );
+
   const jumpToAdjacentKeyframe = useCallback((clipId: string, dir: 'prev' | 'next') => {
     const clip = projectRef.current?.clips.find((c) => c.id === clipId);
     if (!clip) return;
-    const localTime = clamp(currentTime - clip.startTime, 0, clip.duration);
+    const localTime = clamp(playheadTimeRef.current - clip.startTime, 0, clip.duration);
     const times = Array.from(
       new Set(
         Object.values(clip.keyframes)
@@ -1616,7 +1945,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const target = next ?? times[times.length - 1];
       setCurrentTime(clip.startTime + target);
     }
-  }, [currentTime]);
+  }, [setCurrentTime]);
 
   const copyKeyframesFromClip = useCallback((clipId: string) => {
     const clip = projectRef.current?.clips.find((c) => c.id === clipId);
@@ -1638,9 +1967,42 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     notify('Pasted keyframes onto selected clip.', 'success');
   }, [copiedKeyframes, notify, updateClip]);
 
+  const copyPropertyKeyframes = useCallback((clipId: string, propKey: string) => {
+    const clip = projectRef.current?.clips.find((c) => c.id === clipId);
+    if (!clip) return;
+    const list = clip.keyframes[propKey];
+    if (!list || list.length === 0) {
+      notify('No keyframes on this property to copy.', 'info');
+      return;
+    }
+    setCopiedPropKeyframes({
+      sourceProp: propKey,
+      keyframes: structuredClone(list),
+    });
+    notify(`Copied ${list.length} keyframe(s) from ${propKey}.`, 'info');
+  }, [notify]);
+
+  const pastePropertyKeyframes = useCallback((clipId: string, targetPropKey: string) => {
+    if (!copiedPropKeyframes || !targetPropKey) return;
+    updateClip(clipId, (c) => ({
+      ...c,
+      keyframes: {
+        ...c.keyframes,
+        [targetPropKey]: copiedPropKeyframes.keyframes
+          .map((kf) => ({
+            ...structuredClone(kf),
+            id: generateId('kf'),
+            time: clamp(kf.time, 0, c.duration),
+          }))
+          .sort((a, b) => a.time - b.time),
+      },
+    }));
+    notify(`Pasted ${copiedPropKeyframes.keyframes.length} keyframe(s) onto ${targetPropKey}.`, 'success');
+  }, [copiedPropKeyframes, notify, updateClip]);
+
   const allPresets = useMemo(() => [...customPresets, ...BUILTIN_PRESETS], [customPresets]);
 
-  const value: VexoraContextValue = {
+  const value = useMemo<VexoraContextValue>(() => ({
     screen,
     previousScreen,
     setScreen,
@@ -1668,6 +2030,9 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setSelectedTrackId,
     currentTime,
     setCurrentTime,
+    subscribePlayhead,
+    emitPlayheadTime,
+    getPlayheadTime,
     isPlaying,
     setIsPlaying,
     playbackRate,
@@ -1693,6 +2058,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     canRedo: redoStack.length > 0,
     undo,
     redo,
+    pushUndoSnapshot,
     toasts,
     notify,
     dismissToast,
@@ -1721,11 +2087,14 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     reorderTrack,
     deleteTrack,
     updateClip,
+    batchMoveClips,
     splitClipAtPlayhead,
     deleteClipById,
     duplicateClipById,
     copySelectedClip,
+    cutSelectedClip,
     pasteCopiedClip,
+    hasCopiedClips: copiedClips.length > 0,
     freezeFrameAtPlayhead,
     removeTimelineGaps,
     addEffectToClip,
@@ -1764,11 +2133,170 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     deleteKeyframeFromClip,
     duplicateKeyframes,
     deleteKeyframesBatch,
+    moveKeyframesBatch,
     jumpToAdjacentKeyframe,
     copyKeyframesFromClip,
     pasteKeyframesToClip,
     hasCopiedKeyframes: Boolean(copiedKeyframes),
-  };
+    copyPropertyKeyframes,
+    pastePropertyKeyframes,
+    hasCopiedPropertyKeyframes: Boolean(copiedPropKeyframes),
+    copiedPropertySource: copiedPropKeyframes?.sourceProp || null,
+    authUser,
+    premiumStatus,
+    premiumConfig,
+    premiumLoading,
+    premiumModalOpen,
+    premiumTriggerReason,
+    openPremiumModal,
+    closePremiumModal,
+    signInForPremium,
+    refreshPremiumStatus,
+    verifyPurchaseAutomatically,
+    verifyAndUnlockPremium,
+    ensurePremiumAccess,
+  }), [
+    screen,
+    previousScreen,
+    setScreen,
+    openSettings,
+    goBackFromSettings,
+    deviceFormFactor,
+    settings,
+    updateSettings,
+    resetAllSettings,
+    recentProjects,
+    project,
+    recoveryProject,
+    dismissRecovery,
+    restoreRecovery,
+    customPresets,
+    allPresets,
+    selectedClipId,
+    setSelectedClipId,
+    selectedClipIds,
+    toggleSelectClip,
+    selectedEffectId,
+    selectedTrackId,
+    currentTime,
+    setCurrentTime,
+    subscribePlayhead,
+    emitPlayheadTime,
+    getPlayheadTime,
+    isPlaying,
+    playbackRate,
+    timelineZoom,
+    snapping,
+    beforeAfterCompare,
+    splitRatio,
+    activeTutorialId,
+    tutorialStepIndex,
+    startTutorial,
+    stopTutorial,
+    requestedLeftTab,
+    openEditorLeftTab,
+    requestedRightTab,
+    openEditorRightTab,
+    undoStack.length,
+    redoStack.length,
+    undo,
+    redo,
+    pushUndoSnapshot,
+    toasts,
+    notify,
+    dismissToast,
+    confirmDialog,
+    askConfirm,
+    closeConfirm,
+    createNewProject,
+    openExistingProject,
+    saveCurrentProject,
+    renameProjectById,
+    duplicateProjectById,
+    deleteProjectById,
+    exportProjectJson,
+    importProjectJsonFile,
+    importFiles,
+    renameMedia,
+    deleteMedia,
+    addMediaToTimeline,
+    addProceduralClip,
+    add3DObjectClip,
+    addMaskLayerClip,
+    addTransitionTrackClip,
+    addTrack,
+    updateTrack,
+    renameTrack,
+    reorderTrack,
+    deleteTrack,
+    updateClip,
+    batchMoveClips,
+    splitClipAtPlayhead,
+    deleteClipById,
+    duplicateClipById,
+    copySelectedClip,
+    cutSelectedClip,
+    pasteCopiedClip,
+    copiedClips.length,
+    freezeFrameAtPlayhead,
+    removeTimelineGaps,
+    addEffectToClip,
+    addEffectLayer,
+    updateEffectParam,
+    toggleEffectEnabled,
+    reorderEffect,
+    removeEffectFromClip,
+    duplicateEffectOnClip,
+    resetSingleEffect,
+    resetAllEffectsOnClip,
+    copyEffectsFromClip,
+    pasteEffectsToClip,
+    addFilterToClip,
+    addFilterLayer,
+    updateFilterOnClip,
+    removeFilterFromClip,
+    resetFiltersOnClip,
+    reorderFilterOnClip,
+    applyPresetToClip,
+    saveClipEffectsAsPreset,
+    deleteCustomPreset,
+    toggleFavoriteEffect,
+    toggleFavoriteFilter,
+    toggleFavoriteBlendMode,
+    saveBlendPreset,
+    deleteBlendPreset,
+    extractAudioFromClip,
+    replaceClipMedia,
+    applyAnimationPreset,
+    selectedKeyframeIds,
+    toggleSelectKeyframe,
+    setAnimatedClipProp,
+    addOrUpdateKeyframe,
+    deleteKeyframeFromClip,
+    duplicateKeyframes,
+    deleteKeyframesBatch,
+    moveKeyframesBatch,
+    jumpToAdjacentKeyframe,
+    copyKeyframesFromClip,
+    pasteKeyframesToClip,
+    copiedKeyframes,
+    copyPropertyKeyframes,
+    pastePropertyKeyframes,
+    copiedPropKeyframes,
+    authUser,
+    premiumStatus,
+    premiumConfig,
+    premiumLoading,
+    premiumModalOpen,
+    premiumTriggerReason,
+    openPremiumModal,
+    closePremiumModal,
+    signInForPremium,
+    refreshPremiumStatus,
+    verifyPurchaseAutomatically,
+    verifyAndUnlockPremium,
+    ensurePremiumAccess,
+  ]);
 
   return <VexoraContext.Provider value={value}>{children}</VexoraContext.Provider>;
 };
