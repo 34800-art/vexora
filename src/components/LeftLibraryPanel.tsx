@@ -4,12 +4,14 @@ import {
   Box,
   Check,
   Columns2,
+  Crown,
   Diamond,
   Edit3,
   Film,
   Heart,
   Image as ImageIcon,
   Layers,
+  Lock,
   Music,
   Palette,
   Plus,
@@ -169,6 +171,8 @@ export const LeftLibraryPanel: React.FC<{
     openEditorRightTab,
     notify,
     askConfirm,
+    premiumStatus,
+    ensurePremiumAccess,
   } = useVexora();
 
   const [activeTab, setActiveTab] = useState<LeftTab>(initialTab);
@@ -293,6 +297,7 @@ export const LeftLibraryPanel: React.FC<{
     }
     const def = TRANSITION_CATALOG.find((t) => t.id === transitionId);
     if (!def) return;
+    if (def.isPremium && !ensurePremiumAccess(`Transition: ${def.name}`)) return;
     const inst = {
       transitionId: def.id,
       duration: def.defaultDuration,
@@ -788,11 +793,18 @@ export const LeftLibraryPanel: React.FC<{
               {filteredFilters.map((flt) => {
                 const isFav = favoriteFilterIds.includes(flt.id);
                 const isPreviewing = previewFilterId === flt.id;
+                const isLocked = Boolean(flt.isPremium && !premiumStatus.unlocked);
                 return (
                   <div
                     key={flt.id}
-                    draggable
-                    onDragStart={(e) => e.dataTransfer.setData('application/vexora-filter', flt.id)}
+                    draggable={!isLocked}
+                    onDragStart={(e) => {
+                      if (isLocked) {
+                        e.preventDefault();
+                        return;
+                      }
+                      e.dataTransfer.setData('application/vexora-filter', flt.id);
+                    }}
                     onClick={() => setPreviewFilterId(flt.id)}
                     className={`rounded-xl border p-2 flex flex-col gap-1.5 cursor-pointer transition-colors ${
                       isPreviewing
@@ -807,6 +819,16 @@ export const LeftLibraryPanel: React.FC<{
                         referrerPolicy="no-referrer"
                         className="w-full aspect-[16/10] rounded-lg object-cover bg-black border border-[var(--vx-border)]"
                       />
+                      {flt.isPremium && (
+                        <span
+                          className={`absolute top-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-extrabold inline-flex items-center gap-0.5 shadow ${
+                            isLocked ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600/90 text-white'
+                          }`}
+                        >
+                          {isLocked ? <Lock className="w-2.5 h-2.5" /> : <Crown className="w-2.5 h-2.5" />}
+                          <span>PRO</span>
+                        </span>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1251,43 +1273,64 @@ export const LeftLibraryPanel: React.FC<{
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              {filteredTransitions.map((tr) => (
-                <div
-                  key={tr.id}
-                  draggable
-                  onDragStart={(e) => e.dataTransfer.setData('application/vexora-transition', tr.id)}
-                  className="rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] p-2 flex flex-col gap-1.5 cursor-grab"
-                >
-                  <img
-                    src={getTransitionThumbnailUrl(tr)}
-                    alt={tr.name}
-                    referrerPolicy="no-referrer"
-                    className="w-full aspect-[7/4] rounded-lg object-cover bg-black border border-[var(--vx-border)]"
-                  />
-                  <div className="text-xs font-bold truncate">{tr.name}</div>
-                  <div className="text-[10px] text-[var(--vx-text-muted)] line-clamp-2">{tr.description}</div>
-                  <div className="grid grid-cols-3 gap-1 pt-1">
-                    <button
-                      onClick={() => handleApplyTransition(tr.id, 'in')}
-                      className="py-1 rounded bg-[var(--vx-surface)] hover:bg-violet-600 hover:text-white text-[10px] font-semibold"
-                    >
-                      In
-                    </button>
-                    <button
-                      onClick={() => handleApplyTransition(tr.id, 'out')}
-                      className="py-1 rounded bg-[var(--vx-surface)] hover:bg-blue-600 hover:text-white text-[10px] font-semibold"
-                    >
-                      Out
-                    </button>
-                    <button
-                      onClick={() => addTransitionTrackClip(tr.id)}
-                      className="py-1 rounded bg-[var(--vx-surface)] hover:bg-cyan-600 hover:text-white text-[10px] font-semibold"
-                    >
-                      Track
-                    </button>
+              {filteredTransitions.map((tr) => {
+                const isLocked = Boolean(tr.isPremium && !premiumStatus.unlocked);
+                return (
+                  <div
+                    key={tr.id}
+                    draggable={!isLocked}
+                    onDragStart={(e) => {
+                      if (isLocked) {
+                        e.preventDefault();
+                        return;
+                      }
+                      e.dataTransfer.setData('application/vexora-transition', tr.id);
+                    }}
+                    className="rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] p-2 flex flex-col gap-1.5 cursor-grab"
+                  >
+                    <div className="relative">
+                      <img
+                        src={getTransitionThumbnailUrl(tr)}
+                        alt={tr.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full aspect-[7/4] rounded-lg object-cover bg-black border border-[var(--vx-border)]"
+                      />
+                      {tr.isPremium && (
+                        <span
+                          className={`absolute top-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-extrabold inline-flex items-center gap-0.5 shadow ${
+                            isLocked ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600/90 text-white'
+                          }`}
+                        >
+                          {isLocked ? <Lock className="w-2.5 h-2.5" /> : <Crown className="w-2.5 h-2.5" />}
+                          <span>PRO</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs font-bold truncate">{tr.name}</div>
+                    <div className="text-[10px] text-[var(--vx-text-muted)] line-clamp-2">{tr.description}</div>
+                    <div className="grid grid-cols-3 gap-1 pt-1">
+                      <button
+                        onClick={() => handleApplyTransition(tr.id, 'in')}
+                        className="py-1 rounded bg-[var(--vx-surface)] hover:bg-violet-600 hover:text-white text-[10px] font-semibold"
+                      >
+                        In
+                      </button>
+                      <button
+                        onClick={() => handleApplyTransition(tr.id, 'out')}
+                        className="py-1 rounded bg-[var(--vx-surface)] hover:bg-blue-600 hover:text-white text-[10px] font-semibold"
+                      >
+                        Out
+                      </button>
+                      <button
+                        onClick={() => addTransitionTrackClip(tr.id)}
+                        className="py-1 rounded bg-[var(--vx-surface)] hover:bg-cyan-600 hover:text-white text-[10px] font-semibold"
+                      >
+                        Track
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -1444,8 +1487,19 @@ export const LeftLibraryPanel: React.FC<{
                   className="p-3 rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-bold">{prs.name}</div>
-                    <span className="text-[10px] text-violet-400 font-semibold">{prs.category}</span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-bold truncate">{prs.name}</span>
+                      {prs.isPremium && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold shrink-0 ${
+                            premiumStatus.unlocked ? 'bg-emerald-600/80 text-white' : 'bg-amber-500 text-slate-950'
+                          }`}
+                        >
+                          PRO
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-violet-400 font-semibold shrink-0">{prs.category}</span>
                   </div>
                   <p className="text-[11px] text-[var(--vx-text-muted)]">{prs.description}</p>
                   <div className="flex items-center justify-between pt-1">

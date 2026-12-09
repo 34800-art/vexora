@@ -231,10 +231,211 @@ export function computeMotionEffectDelta(
       const maxZoom = numParam(p, 'maxZoom', 18) / 100;
       const beat = clamp(audioEnergy * sens, 0, 1);
       delta.dScale *= 1 + beat * maxZoom;
+    } else if (id === '3d-transform') {
+      delta.dx += numParam(p, 'positionX', 0);
+      delta.dy += numParam(p, 'positionY', 0);
+      delta.dRotation += numParam(p, 'rotateZ', 0);
+      delta.dScale *= clamp(numParam(p, 'scale', 100) / 100, 0.2, 3);
     }
   }
 
   return delta;
+}
+
+function applySeparableBoxBlur(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  rx: number,
+  ry: number,
+  iterations: number
+): void {
+  const irx = clamp(Math.round(rx), 0, 48);
+  const iry = clamp(Math.round(ry), 0, 48);
+  if (irx === 0 && iry === 0) return;
+
+  const img = ctx.getImageData(0, 0, w, h);
+  let src = new Uint8ClampedArray(img.data);
+  let dst = new Uint8ClampedArray(img.data.length);
+  const passes = clamp(Math.round(iterations), 1, 4);
+
+  for (let pass = 0; pass < passes; pass++) {
+    if (irx > 0) {
+      const win = irx * 2 + 1;
+      for (let y = 0; y < h; y++) {
+        let sr = 0, sg = 0, sb = 0, sa = 0;
+        for (let k = -irx; k <= irx; k++) {
+          const idx = (y * w + clamp(k, 0, w - 1)) * 4;
+          sr += src[idx]; sg += src[idx + 1]; sb += src[idx + 2]; sa += src[idx + 3];
+        }
+        for (let x = 0; x < w; x++) {
+          const di = (y * w + x) * 4;
+          dst[di] = sr / win;
+          dst[di + 1] = sg / win;
+          dst[di + 2] = sb / win;
+          dst[di + 3] = sa / win;
+          const addIdx = (y * w + clamp(x + irx + 1, 0, w - 1)) * 4;
+          const remIdx = (y * w + clamp(x - irx, 0, w - 1)) * 4;
+          sr += src[addIdx] - src[remIdx];
+          sg += src[addIdx + 1] - src[remIdx + 1];
+          sb += src[addIdx + 2] - src[remIdx + 2];
+          sa += src[addIdx + 3] - src[remIdx + 3];
+        }
+      }
+      src.set(dst);
+    }
+
+    if (iry > 0) {
+      const win = iry * 2 + 1;
+      for (let x = 0; x < w; x++) {
+        let sr = 0, sg = 0, sb = 0, sa = 0;
+        for (let k = -iry; k <= iry; k++) {
+          const idx = (clamp(k, 0, h - 1) * w + x) * 4;
+          sr += src[idx]; sg += src[idx + 1]; sb += src[idx + 2]; sa += src[idx + 3];
+        }
+        for (let y = 0; y < h; y++) {
+          const di = (y * w + x) * 4;
+          dst[di] = sr / win;
+          dst[di + 1] = sg / win;
+          dst[di + 2] = sb / win;
+          dst[di + 3] = sa / win;
+          const addIdx = (clamp(y + iry + 1, 0, h - 1) * w + x) * 4;
+          const remIdx = (clamp(y - iry, 0, h - 1) * w + x) * 4;
+          sr += src[addIdx] - src[remIdx];
+          sg += src[addIdx + 1] - src[remIdx + 1];
+          sb += src[addIdx + 2] - src[remIdx + 2];
+          sa += src[addIdx + 3] - src[remIdx + 3];
+        }
+      }
+      src.set(dst);
+    }
+  }
+
+  img.data.set(src);
+  ctx.putImageData(img, 0, 0);
+}
+
+// Compute 3x3 inverse projective transform matrix mapping destination quad -> unit square [0..1]^2
+function computeInverseQuadMatrix(
+  dstPts: [number, number][]
+): number[] | null {
+  // Solve forward unit-square (0,0),(1,0),(1,1),(0,1) -> dstPts via adjugate / Gaussian elimination, then invert
+  const A: number[][] = [];
+  const b: number[] = [];
+  const srcPts: [number, number][] = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  for (let i = 0; i < 4; i++) {
+    const [sx, sy] = srcPts[i];
+    const [dx, dy] = dstPts[i];
+    A.push([sx, sy, 1, 0, 0, 0, -dx * sx, -dx * sy]);
+    b.push(dx);
+    A.push([0, 0, 0, sx, sy, 1, -dy * sx, -dy * sy]);
+    b.push(dy);
+  }
+  const n = 8;
+  for (let i = 0; i < n; i++) {
+    let maxRow = i;
+    for (let k = i + 1; k < n; k++) {
+      if (Math.abs(A[k][i]) > Math.abs(A[maxRow][i])) maxRow = k;
+    }
+    [A[i], A[maxRow]] = [A[maxRow], A[i]];
+    [b[i], b[maxRow]] = [b[maxRow], b[i]];
+    if (Math.abs(A[i][i]) < 1e-8) return null;
+    const piv = A[i][i];
+    for (let j = i; j < n; j++) A[i][j] /= piv;
+    b[i] /= piv;
+    for (let k = 0; k < n; k++) {
+      if (k === i) continue;
+      const f = A[k][i];
+      for (let j = i; j < n; j++) A[k][j] -= f * A[i][j];
+      b[k] -= f * b[i];
+    }
+  }
+  const [m0, m1, m2, m3, m4, m5, m6, m7] = b;
+  const m8 = 1;
+  // Invert 3x3 matrix M
+  const c00 = m4 * m8 - m5 * m7;
+  const c01 = m5 * m6 - m3 * m8;
+  const c02 = m3 * m7 - m4 * m6;
+  const det = m0 * c00 + m1 * c01 + m2 * c02;
+  if (Math.abs(det) < 1e-8) return null;
+  const idet = 1 / det;
+  return [
+    c00 * idet,
+    (m2 * m7 - m1 * m8) * idet,
+    (m1 * m5 - m2 * m4) * idet,
+    c01 * idet,
+    (m0 * m8 - m2 * m6) * idet,
+    (m2 * m3 - m0 * m5) * idet,
+    c02 * idet,
+    (m1 * m6 - m0 * m7) * idet,
+    (m0 * m4 - m1 * m3) * idet,
+  ];
+}
+
+function buildCurveLut(points: number[][] | undefined, fineTuneDelta = 0): Uint8ClampedArray {
+  const lut = new Uint8ClampedArray(256);
+  const pts = (Array.isArray(points) && points.length >= 2
+    ? points
+    : [[0, 0], [1, 1]]
+  )
+    .map((pt) => [clamp(Number(pt[0]) || 0, 0, 1), clamp(Number(pt[1]) || 0, 0, 1)])
+    .sort((a, b) => a[0] - b[0]);
+
+  for (let i = 0; i < 256; i++) {
+    const x = i / 255;
+    let y = x;
+    if (x <= pts[0][0]) {
+      y = pts[0][1];
+    } else if (x >= pts[pts.length - 1][0]) {
+      y = pts[pts.length - 1][1];
+    } else {
+      let seg = 0;
+      for (let j = 0; j < pts.length - 1; j++) {
+        if (x >= pts[j][0] && x <= pts[j + 1][0]) {
+          seg = j;
+          break;
+        }
+      }
+      const p0 = pts[Math.max(0, seg - 1)];
+      const p1 = pts[seg];
+      const p2 = pts[seg + 1];
+      const p3 = pts[Math.min(pts.length - 1, seg + 2)];
+      const span = Math.max(1e-5, p2[0] - p1[0]);
+      const t = (x - p1[0]) / span;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      // Catmull-Rom smooth spline
+      y =
+        0.5 *
+        (2 * p1[1] +
+          (-p0[1] + p2[1]) * t +
+          (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
+          (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3);
+    }
+    const midWeight = 4 * x * (1 - x);
+    lut[i] = clamp(Math.round(y * 255 + fineTuneDelta * midWeight), 0, 255);
+  }
+  return lut;
+}
+
+interface LiquifyStroke {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  size: number; // 0.05..0.8 normalized
+  strength: number; // 0..1
+  mode: 'push' | 'pull' | 'swirl';
+}
+
+function parseLiquifyStrokes(raw: string): LiquifyStroke[] {
+  if (!raw || raw === '[]') return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
 }
 
 function apply3DLutPixel(
@@ -322,12 +523,26 @@ export function applyEffectsToCanvas(
 
     // ============= BLUR EFFECTS =============
     if (id === 'gaussian-blur' || id === 'fast-blur' || id === 'box-blur') {
-      const amt = id === 'box-blur'
-        ? numParam(p, 'radius', 8) * (numParam(p, 'iterations', 2) * 0.65)
-        : numParam(p, id === 'fast-blur' ? 'amount' : 'blurAmount', 12);
+      if (id === 'box-blur') {
+        const rx = numParam(p, 'horizontalRadius', numParam(p, 'radius', 8));
+        const ry = numParam(p, 'verticalRadius', numParam(p, 'radius', 8));
+        const iters = numParam(p, 'iterations', 2);
+        const scale = Math.max(0.35, Math.min(w, h) / 720);
+        applySeparableBoxBlur(ctx, w, h, rx * scale, ry * scale, iters);
+        continue;
+      }
+      const amt = numParam(p, id === 'fast-blur' ? 'amount' : 'blurAmount', 12);
       if (amt <= 0.2) continue;
-      const scale = Math.min(w, h) / 720;
-      const px = Math.max(0.5, amt * Math.max(0.35, scale));
+      const scale = Math.max(0.35, Math.min(w, h) / 720);
+      const horiz = numParam(p, 'horizontal', 100) / 100;
+      const vert = numParam(p, 'vertical', 100) / 100;
+      const qual = strParam(p, 'quality', 'high');
+      if (Math.abs(horiz - vert) > 0.03) {
+        const iters = qual === 'fast' ? 1 : qual === 'medium' ? 2 : 3;
+        applySeparableBoxBlur(ctx, w, h, amt * horiz * scale, amt * vert * scale, iters);
+        continue;
+      }
+      const px = Math.max(0.5, amt * horiz * scale);
       const scratch = getScratch('A', w, h);
       const sctx = scratch.getContext('2d')!;
       sctx.clearRect(0, 0, w, h);
@@ -340,10 +555,21 @@ export function applyEffectsToCanvas(
       continue;
     }
 
-    if (id === 'directional-blur' || id === 'motion-blur' || id === 'pixel-motion-blur') {
-      const length = numParam(p, id === 'directional-blur' ? 'length' : id === 'motion-blur' ? 'blurAmount' : 'strength', 20);
+    if (id === 'directional-blur' || id === 'motion-blur' || id === 'pixel-motion-blur' || id === 'pixel-motion') {
+      const baseLen =
+        id === 'directional-blur'
+          ? numParam(p, 'length', 24)
+          : id === 'motion-blur'
+            ? numParam(p, 'blurAmount', 16) * (numParam(p, 'shutterAngle', 180) / 180)
+            : numParam(p, 'strength', 24);
+      const effIntensity = numParam(p, 'intensity', 100) / 100;
+      const length = baseLen * effIntensity;
       const angle = (numParam(p, id === 'directional-blur' ? 'angle' : id === 'motion-blur' ? 'direction' : 'angle', 0) * Math.PI) / 180;
-      const samples = clamp(Math.round(numParam(p, id === 'pixel-motion-blur' ? 'shutterSamples' : 'samples', 10)), 4, 24);
+      const samples = clamp(
+        Math.round(numParam(p, id === 'pixel-motion-blur' ? 'shutterSamples' : id === 'pixel-motion' ? 'frameSamples' : 'samples', 10)),
+        4,
+        24
+      );
       if (length <= 0.5) continue;
       const scratch = getScratch('A', w, h);
       const sctx = scratch.getContext('2d')!;
@@ -363,11 +589,14 @@ export function applyEffectsToCanvas(
     }
 
     if (id === 'radial-blur' || id === 'zoom-blur' || id === 'radial-zoom' || id === 'spin-blur' || id === 'dynamic-zoom') {
-      const strength = numParam(p, id === 'radial-blur' ? 'amount' : id === 'spin-blur' ? 'angle' : id === 'dynamic-zoom' ? 'blurAmount' : 'strength', 22);
+      const baseStr = numParam(p, id === 'radial-blur' ? 'amount' : id === 'spin-blur' ? 'angle' : id === 'dynamic-zoom' ? 'blurAmount' : 'strength', 22);
+      const mixInt = numParam(p, 'intensity', 100) / 100;
+      const strength = baseStr * mixInt;
       const cx = (numParam(p, 'centerX', 50) / 100) * w;
       const cy = (numParam(p, 'centerY', 50) / 100) * h;
       const isSpin = id === 'spin-blur' || (id === 'radial-blur' && strParam(p, 'mode', 'spin') === 'spin');
-      const samples = 10;
+      const qual = strParam(p, 'quality', 'high');
+      const samples = qual === 'fast' ? 6 : qual === 'medium' ? 10 : Math.max(8, Math.round(numParam(p, 'samples', 12)));
       const scratch = getScratch('A', w, h);
       const sctx = scratch.getContext('2d')!;
       sctx.clearRect(0, 0, w, h);
@@ -405,10 +634,15 @@ export function applyEffectsToCanvas(
       bctx.drawImage(scratch, 0, 0);
       bctx.restore();
 
-      // Mask sharp center over blurred background
-      bctx.save();
-      bctx.globalCompositeOperation = 'destination-over';
-      bctx.restore();
+      const highlightBokeh = id === 'depth-of-field' ? numParam(p, 'highlightBokeh', 35) / 100 : 0;
+      if (highlightBokeh > 0.05) {
+        bctx.save();
+        bctx.globalCompositeOperation = 'screen';
+        bctx.globalAlpha = clamp(highlightBokeh * 0.45, 0, 0.7);
+        bctx.filter = `blur(${Math.max(2, blurAmt * 0.9)}px) brightness(1.6)`;
+        bctx.drawImage(scratch, 0, 0);
+        bctx.restore();
+      }
 
       ctx.save();
       ctx.clearRect(0, 0, w, h);
@@ -416,7 +650,8 @@ export function applyEffectsToCanvas(
       ctx.beginPath();
       if (id === 'tilt-shift' || id === 'depth-of-field') {
         const bandY = (numParam(p, id === 'tilt-shift' ? 'bandPosition' : 'focusPlane', 50) / 100) * h;
-        const bandH = (numParam(p, 'bandWidth', 26) / 100) * h;
+        const bandPct = id === 'depth-of-field' ? numParam(p, 'aperture', 30) : numParam(p, 'bandWidth', 26);
+        const bandH = (bandPct / 100) * h;
         const ang = (numParam(p, 'angle', 0) * Math.PI) / 180;
         ctx.translate(w / 2, bandY);
         ctx.rotate(ang);
@@ -436,6 +671,7 @@ export function applyEffectsToCanvas(
     if (id === 'dream-blur' || id === 'lens-blur' || id === 'bokeh-blur') {
       const radius = numParam(p, 'radius', 18);
       const mix = numParam(p, id === 'dream-blur' ? 'mix' : id === 'bokeh-blur' ? 'bokehIntensity' : 'highlightBoost', 45) / 100;
+      const thresh = numParam(p, 'threshold', 185);
       const scratch = getScratch('A', w, h);
       const sctx = scratch.getContext('2d')!;
       sctx.save();
@@ -443,6 +679,48 @@ export function applyEffectsToCanvas(
       sctx.filter = `blur(${Math.max(1, radius * 0.6)}px) brightness(${id === 'dream-blur' ? 1.15 : 1.25})`;
       sctx.drawImage(canvas, 0, 0);
       sctx.restore();
+
+      if (id === 'bokeh-blur' || id === 'lens-blur') {
+        // Apply base optical softness then render circular specular bokeh discs on bright highlights
+        ctx.save();
+        ctx.filter = `blur(${Math.max(0.5, radius * 0.28).toFixed(1)}px)`;
+        ctx.drawImage(canvas, 0, 0);
+        ctx.restore();
+
+        const img = ctx.getImageData(0, 0, w, h);
+        const d = img.data;
+        const step = Math.max(6, Math.round(Math.min(w, h) / 48));
+        const discR = Math.max(3, radius * 0.42);
+        const curve = id === 'lens-blur' ? numParam(p, 'bladeCurvature', 65) / 100 : 1;
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        for (let py = step; py < h - step; py += step) {
+          for (let px = step; px < w - step; px += step) {
+            const idx = (py * w + px) * 4;
+            const lum = d[idx] * 0.3 + d[idx + 1] * 0.59 + d[idx + 2] * 0.11;
+            if (lum > thresh) {
+              const alpha = clamp(((lum - thresh) / 70) * mix * 0.55, 0, 0.55);
+              ctx.fillStyle = `rgba(${d[idx]},${d[idx + 1]},${d[idx + 2]},${alpha.toFixed(2)})`;
+              ctx.beginPath();
+              if (curve > 0.45) {
+                ctx.arc(px, py, discR, 0, Math.PI * 2);
+              } else {
+                // Hexagonal iris disc
+                for (let k = 0; k < 6; k++) {
+                  const a = (k / 6) * Math.PI * 2;
+                  const vx = px + Math.cos(a) * discR;
+                  const vy = py + Math.sin(a) * discR;
+                  if (k === 0) ctx.moveTo(vx, vy);
+                  else ctx.lineTo(vx, vy);
+                }
+                ctx.closePath();
+              }
+              ctx.fill();
+            }
+          }
+        }
+        ctx.restore();
+      }
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       ctx.globalAlpha = clamp(mix, 0, 1);
@@ -458,6 +736,13 @@ export function applyEffectsToCanvas(
     ) {
       const radius = numParam(p, id === 'advanced-glow' ? 'haloRadius' : 'radius', 22);
       let intensity = numParam(p, 'intensity', 90) / 100;
+      if (id === 'neon-glow') {
+        const flicker = numParam(p, 'flicker', 0) / 100;
+        if (flicker > 0.01) {
+          const wave = 0.65 + 0.35 * Math.sin(ctxInfo.time * 28 + Math.sin(ctxInfo.time * 11) * 3);
+          intensity *= lerp(1, wave, flicker);
+        }
+      }
       if (id === 'audio-reactive-glow') {
         const sens = numParam(p, 'sensitivity', 80) / 100;
         intensity = clamp(0.3 + ctxInfo.audioEnergy * sens * 1.4, 0, 2.2);
@@ -510,22 +795,27 @@ export function applyEffectsToCanvas(
     if (id === 'light-rays' || id === 'god-rays' || id === 'volumetric-lighting') {
       const cx = (numParam(p, 'centerX', 45) / 100) * w;
       const cy = (numParam(p, 'centerY', 20) / 100) * h;
-      const intensity = numParam(p, id === 'god-rays' ? 'density' : id === 'volumetric-lighting' ? 'haze' : 'intensity', 65) / 100;
+      const baseInt = numParam(p, id === 'god-rays' ? 'density' : id === 'volumetric-lighting' ? 'haze' : 'intensity', 65) / 100;
+      const exposure = id === 'god-rays' ? numParam(p, 'exposure', 80) / 100 : 1;
+      const decay = id === 'god-rays' ? clamp(numParam(p, 'decay', 65) / 100, 0.1, 1) : 0.7;
+      const rayLen = (numParam(p, 'length', 75) / 100) * Math.max(w, h) * 1.25;
+      const intensity = baseInt * exposure;
       const color = strParam(p, 'color', '#fde68a');
       const rgb = hexToRgb(color);
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
-      for (let i = 0; i < 7; i++) {
-        const ang = (i / 7) * Math.PI * 0.9 + 0.2;
-        const len = Math.max(w, h) * 1.2;
-        const grad = ctx.createLinearGradient(cx, cy, cx + Math.cos(ang) * len, cy + Math.sin(ang) * len);
-        grad.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},${(0.28 * intensity).toFixed(2)})`);
+      const rayCount = id === 'god-rays' ? 9 : 7;
+      for (let i = 0; i < rayCount; i++) {
+        const ang = (i / rayCount) * Math.PI * 0.95 + 0.18;
+        const grad = ctx.createLinearGradient(cx, cy, cx + Math.cos(ang) * rayLen, cy + Math.sin(ang) * rayLen);
+        grad.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(0.32 * intensity, 0, 0.9).toFixed(2)})`);
+        grad.addColorStop(clamp(1 - decay * 0.55, 0.25, 0.95), `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(0.1 * intensity, 0, 0.5).toFixed(2)})`);
         grad.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + Math.cos(ang - 0.08) * len, cy + Math.sin(ang - 0.08) * len);
-        ctx.lineTo(cx + Math.cos(ang + 0.08) * len, cy + Math.sin(ang + 0.08) * len);
+        ctx.lineTo(cx + Math.cos(ang - 0.08) * rayLen, cy + Math.sin(ang - 0.08) * rayLen);
+        ctx.lineTo(cx + Math.cos(ang + 0.08) * rayLen, cy + Math.sin(ang + 0.08) * rayLen);
         ctx.closePath();
         ctx.fill();
       }
@@ -537,32 +827,42 @@ export function applyEffectsToCanvas(
       const fx = (numParam(p, 'posX', 28) / 100) * w;
       const fy = (numParam(p, 'posY', 25) / 100) * h;
       const intensity = numParam(p, 'intensity', 80) / 100;
+      const flareType = strParam(p, 'flareType', 'anamorphic');
       const streak = numParam(p, 'anamorphicStreak', 60) / 100;
       const rgb = hexToRgb(strParam(p, 'color', '#60a5fa'));
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       const core = ctx.createRadialGradient(fx, fy, 1, fx, fy, Math.min(w, h) * 0.35);
       core.addColorStop(0, `rgba(255,255,255,${clamp(intensity, 0, 1)})`);
-      core.addColorStop(0.2, `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(intensity * 0.6, 0, 1)})`);
+      core.addColorStop(0.2, `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(intensity * 0.65, 0, 1)})`);
       core.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = core;
       ctx.fillRect(0, 0, w, h);
 
-      if (streak > 0.05) {
+      if (flareType === 'anamorphic' && streak > 0.05) {
         const sg = ctx.createLinearGradient(fx - w * 0.5 * streak, fy, fx + w * 0.5 * streak, fy);
         sg.addColorStop(0, 'rgba(0,0,0,0)');
-        sg.addColorStop(0.5, `rgba(${rgb.r},${rgb.g},${rgb.b},${(0.75 * intensity).toFixed(2)})`);
+        sg.addColorStop(0.5, `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(0.75 * intensity, 0, 1).toFixed(2)})`);
         sg.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = sg;
         ctx.fillRect(0, fy - Math.max(2, h * 0.012), w, Math.max(4, h * 0.024));
+      } else if (flareType === 'sunburst') {
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2;
+          ctx.strokeStyle = `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(0.32 * intensity, 0, 0.8).toFixed(2)})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(fx, fy);
+          ctx.lineTo(fx + Math.cos(a) * Math.min(w, h) * 0.42, fy + Math.sin(a) * Math.min(w, h) * 0.42);
+          ctx.stroke();
+        }
       }
-      // Secondary ghost rings along axis through center
       const dx = w / 2 - fx;
       const dy = h / 2 - fy;
       for (const mult of [0.6, 1.35, 1.8]) {
         const gx = fx + dx * mult;
         const gy = fy + dy * mult;
-        ctx.fillStyle = `rgba(${rgb.r},${rgb.g},${rgb.b},${(0.14 * intensity).toFixed(2)})`;
+        ctx.fillStyle = `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(0.16 * intensity, 0, 0.6).toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(gx, gy, Math.min(w, h) * (0.04 * mult), 0, Math.PI * 2);
         ctx.fill();
@@ -571,19 +871,44 @@ export function applyEffectsToCanvas(
       continue;
     }
 
-    if (id === 'light-leaks') {
+    if (id === 'light-leaks' || id === 'film-burn') {
       const intensity = numParam(p, 'intensity', 65) / 100;
-      const pos = (numParam(p, 'position', 30) / 100) * w;
-      const rgb = hexToRgb(strParam(p, 'color', '#f97316'));
-      const grad = ctx.createRadialGradient(pos, h * 0.25, 4, pos, h * 0.35, Math.max(w, h) * 0.65);
-      grad.addColorStop(0, `rgba(255,220,160,${(0.75 * intensity).toFixed(2)})`);
-      grad.addColorStop(0.35, `rgba(${rgb.r},${rgb.g},${rgb.b},${(0.55 * intensity).toFixed(2)})`);
+      const animSpeed = numParam(p, id === 'film-burn' ? 'speed' : 'animationSpeed', 1.2);
+      const drift = Math.sin(ctxInfo.time * animSpeed * 1.4) * 14;
+      const pos = ((numParam(p, 'position', 30) + drift) / 100) * w;
+      const style = strParam(p, 'style', 'warm-film');
+      const rgb = hexToRgb(strParam(p, id === 'film-burn' ? 'burnColor' : 'color', '#f97316'));
+      const grad = ctx.createRadialGradient(
+        pos,
+        style === 'corner' ? h * 0.12 : h * 0.25,
+        4,
+        pos,
+        h * 0.35,
+        Math.max(w, h) * 0.7
+      );
+      grad.addColorStop(0, `rgba(255,235,180,${clamp(0.8 * intensity, 0, 1).toFixed(2)})`);
+      grad.addColorStop(0.35, `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(0.6 * intensity, 0, 1).toFixed(2)})`);
+      if (style === 'prism') {
+        grad.addColorStop(0.65, `rgba(168,85,247,${clamp(0.35 * intensity, 0, 0.8).toFixed(2)})`);
+      }
       grad.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
       ctx.restore();
+      if (id === 'film-burn') {
+        const vig = numParam(p, 'vignette', 45) / 100;
+        if (vig > 0.02) {
+          const vg = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w / 2, h / 2));
+          vg.addColorStop(0, 'rgba(0,0,0,0)');
+          vg.addColorStop(1, `rgba(15,4,0,${clamp(vig * 0.85, 0, 0.9)})`);
+          ctx.save();
+          ctx.fillStyle = vg;
+          ctx.fillRect(0, 0, w, h);
+          ctx.restore();
+        }
+      }
       continue;
     }
 
@@ -635,10 +960,13 @@ export function applyEffectsToCanvas(
       } else if (id === 'strobe') {
         const rate = numParam(p, 'rate', 8);
         const duty = numParam(p, 'duty', 35) / 100;
+        const intensity = numParam(p, 'intensity', 65) / 100;
+        const flashCol = strParam(p, 'flashColor', '#ffffff');
         const phase = (ctxInfo.time * rate) % 1;
         if (phase < duty) {
           ctx.save();
-          ctx.fillStyle = 'rgba(255,255,255,0.65)';
+          ctx.globalAlpha = clamp(intensity, 0, 1);
+          ctx.fillStyle = flashCol;
           ctx.globalCompositeOperation = 'screen';
           ctx.fillRect(0, 0, w, h);
           ctx.restore();
@@ -687,21 +1015,116 @@ export function applyEffectsToCanvas(
       continue;
     }
 
+    if (id === 'inner-shadow') {
+      const col = hexToRgb(strParam(p, 'color', '#000000'));
+      const opacity = clamp(numParam(p, 'opacity', 70) / 100, 0, 1);
+      const dist = numParam(p, 'distance', 16);
+      const ang = (numParam(p, 'angle', 135) * Math.PI) / 180;
+      const size = Math.max(2, numParam(p, 'size', 22));
+      const choke = clamp(numParam(p, 'choke', 20) / 100, 0, 0.9);
+      const ox = Math.cos(ang) * dist;
+      const oy = Math.sin(ang) * dist;
+      const inset = Math.max(4, size);
+      ctx.save();
+      const gradTop = ctx.createLinearGradient(0, 0, 0, inset + Math.max(0, oy));
+      gradTop.addColorStop(0, `rgba(${col.r},${col.g},${col.b},${(opacity * 0.95).toFixed(2)})`);
+      gradTop.addColorStop(clamp(choke, 0.05, 0.85), `rgba(${col.r},${col.g},${col.b},${(opacity * 0.45).toFixed(2)})`);
+      gradTop.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = gradTop;
+      ctx.fillRect(0, 0, w, inset + Math.abs(oy) + 4);
+
+      const gradLeft = ctx.createLinearGradient(0, 0, inset + Math.max(0, ox), 0);
+      gradLeft.addColorStop(0, `rgba(${col.r},${col.g},${col.b},${(opacity * 0.9).toFixed(2)})`);
+      gradLeft.addColorStop(clamp(choke, 0.05, 0.85), `rgba(${col.r},${col.g},${col.b},${(opacity * 0.4).toFixed(2)})`);
+      gradLeft.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = gradLeft;
+      ctx.fillRect(0, 0, inset + Math.abs(ox) + 4, h);
+
+      const gradEdge = ctx.createRadialGradient(w / 2 + ox * 0.4, h / 2 + oy * 0.4, Math.min(w, h) * (0.42 - choke * 0.15), w / 2, h / 2, Math.hypot(w / 2, h / 2));
+      gradEdge.addColorStop(0, 'rgba(0,0,0,0)');
+      gradEdge.addColorStop(1, `rgba(${col.r},${col.g},${col.b},${(opacity * 0.6).toFixed(2)})`);
+      ctx.fillStyle = gradEdge;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'reflection') {
+      const opacity = clamp(numParam(p, 'opacity', 48) / 100, 0, 1);
+      const fadeDist = clamp(numParam(p, 'fadeDistance', 42) / 100, 0.1, 0.95);
+      const offset = numParam(p, 'reflectionOffset', 0);
+      const blur = numParam(p, 'blur', 4);
+      const scratch = getScratch('A', w, h);
+      const sctx = scratch.getContext('2d')!;
+      sctx.clearRect(0, 0, w, h);
+      sctx.drawImage(canvas, 0, 0);
+
+      const reflH = Math.max(8, Math.round(h * fadeDist));
+      const reflCanvas = getScratch('B', w, h);
+      const rctx = reflCanvas.getContext('2d')!;
+      rctx.save();
+      rctx.clearRect(0, 0, w, h);
+      if (blur > 0.2) rctx.filter = `blur(${blur.toFixed(1)}px)`;
+      rctx.translate(0, h);
+      rctx.scale(1, -1);
+      rctx.drawImage(scratch, 0, 0);
+      rctx.filter = 'none';
+      rctx.globalCompositeOperation = 'destination-in';
+      const grad = rctx.createLinearGradient(0, h, 0, Math.max(0, h - reflH));
+      grad.addColorStop(0, `rgba(0,0,0,${opacity})`);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      rctx.fillStyle = grad;
+      rctx.fillRect(0, 0, w, h);
+      rctx.restore();
+
+      ctx.save();
+      ctx.drawImage(reflCanvas, 0, offset);
+      ctx.restore();
+      continue;
+    }
+
     // ============= GENERATE / MATTE / OVERLAY EFFECTS =============
     if (id === 'vignette') {
       const amt = numParam(p, 'amount', 55) / 100;
       const size = numParam(p, 'size', 62) / 100;
       const feather = Math.max(0.05, numParam(p, 'feather', 55) / 100);
+      const roundness = clamp(numParam(p, 'roundness', 50) / 100, 0, 1);
       const rgb = hexToRgb(strParam(p, 'color', '#000000'));
-      const outer = Math.hypot(w / 2, h / 2);
-      const inner = outer * size * (1 - feather * 0.5);
-      const g = ctx.createRadialGradient(w / 2, h / 2, Math.max(1, inner), w / 2, h / 2, outer);
-      g.addColorStop(0, 'rgba(0,0,0,0)');
-      g.addColorStop(1, `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(amt, 0, 1)})`);
-      ctx.save();
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-      ctx.restore();
+      if (roundness >= 0.85) {
+        const outer = Math.hypot(w / 2, h / 2);
+        const inner = outer * size * (1 - feather * 0.5);
+        const g = ctx.createRadialGradient(w / 2, h / 2, Math.max(1, inner), w / 2, h / 2, outer);
+        g.addColorStop(0, 'rgba(0,0,0,0)');
+        g.addColorStop(1, `rgba(${rgb.r},${rgb.g},${rgb.b},${clamp(amt, 0, 1)})`);
+        ctx.save();
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+      } else {
+        const img = ctx.getImageData(0, 0, w, h);
+        const d = img.data;
+        const exp = lerp(6.0, 2.0, roundness);
+        const halfW = Math.max(1, w / 2);
+        const halfH = Math.max(1, h / 2);
+        const innerR = size * (1 - feather * 0.45);
+        const denom = Math.max(0.05, 1.05 - innerR);
+        for (let y = 0; y < h; y++) {
+          const ny = Math.abs((y - halfH) / halfH);
+          const nyPow = Math.pow(ny, exp);
+          for (let x = 0; x < w; x++) {
+            const nx = Math.abs((x - halfW) / halfW);
+            const dist = Math.pow(Math.pow(nx, exp) + nyPow, 1 / exp);
+            const factor = clamp((dist - innerR) / denom, 0, 1) * clamp(amt, 0, 1);
+            if (factor > 0.004) {
+              const idx = (y * w + x) * 4;
+              d[idx] = Math.round(lerp(d[idx], rgb.r, factor));
+              d[idx + 1] = Math.round(lerp(d[idx + 1], rgb.g, factor));
+              d[idx + 2] = Math.round(lerp(d[idx + 2], rgb.b, factor));
+            }
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      }
       continue;
     }
 
@@ -726,15 +1149,20 @@ export function applyEffectsToCanvas(
     }
 
     if (id === 'bevel-emboss') {
-      const size = numParam(p, 'size', 10);
-      const int = numParam(p, 'intensity', 70) / 100;
+      const size = numParam(p, 'size', 12);
+      const int = clamp((numParam(p, 'intensity', 75) / 100) * (numParam(p, 'depth', 100) / 100), 0, 1);
+      const hiCol = hexToRgb(strParam(p, 'highlightColor', '#ffffff'));
+      const shCol = hexToRgb(strParam(p, 'shadowColor', '#000000'));
+      const dir = (numParam(p, 'direction', 135) * Math.PI) / 180;
+      const flipH = Math.cos(dir) > 0;
+      const flipV = Math.sin(dir) > 0;
       ctx.save();
-      ctx.fillStyle = `rgba(255,255,255,${0.35 * int})`;
-      ctx.fillRect(0, 0, w, size);
-      ctx.fillRect(0, 0, size, h);
-      ctx.fillStyle = `rgba(0,0,0,${0.45 * int})`;
-      ctx.fillRect(0, h - size, w, size);
-      ctx.fillRect(w - size, 0, size, h);
+      ctx.fillStyle = `rgba(${hiCol.r},${hiCol.g},${hiCol.b},${(0.4 * int).toFixed(2)})`;
+      ctx.fillRect(0, flipV ? 0 : h - size, w, size);
+      ctx.fillRect(flipH ? 0 : w - size, 0, size, h);
+      ctx.fillStyle = `rgba(${shCol.r},${shCol.g},${shCol.b},${(0.5 * int).toFixed(2)})`;
+      ctx.fillRect(0, flipV ? h - size : 0, w, size);
+      ctx.fillRect(flipH ? w - size : 0, 0, size, h);
       ctx.restore();
       continue;
     }
@@ -863,12 +1291,22 @@ export function applyEffectsToCanvas(
     const totalPixels = w * h;
 
     if (id === 'rgb-split' || id === 'rgb-offset') {
-      const rx = Math.round(numParam(p, id === 'rgb-split' ? 'redX' : 'offsetX', 12));
-      const ry = Math.round(numParam(p, id === 'rgb-split' ? 'redY' : 'offsetY', 0));
-      const gx = Math.round(numParam(p, 'greenX', 0));
-      const gy = Math.round(numParam(p, 'greenY', 0));
-      const bx = Math.round(numParam(p, id === 'rgb-split' ? 'blueX' : 'offsetX', -12) * (id === 'rgb-offset' ? -1 : 1));
-      const by = Math.round(numParam(p, id === 'rgb-split' ? 'blueY' : 'offsetY', 0) * (id === 'rgb-offset' ? -1 : 1));
+      const angRad = id === 'rgb-split' ? (numParam(p, 'angle', 0) * Math.PI) / 180 : 0;
+      const cosA = Math.cos(angRad);
+      const sinA = Math.sin(angRad);
+      const rxBase = numParam(p, id === 'rgb-split' ? 'redX' : 'offsetX', 12);
+      const ryBase = numParam(p, id === 'rgb-split' ? 'redY' : 'offsetY', 0);
+      const gxBase = numParam(p, 'greenX', 0);
+      const gyBase = numParam(p, 'greenY', 0);
+      const bxBase = numParam(p, id === 'rgb-split' ? 'blueX' : 'offsetX', -12) * (id === 'rgb-offset' ? -1 : 1);
+      const byBase = numParam(p, id === 'rgb-split' ? 'blueY' : 'offsetY', 0) * (id === 'rgb-offset' ? -1 : 1);
+
+      const rx = Math.round(rxBase * cosA - ryBase * sinA);
+      const ry = Math.round(rxBase * sinA + ryBase * cosA);
+      const gx = Math.round(gxBase * cosA - gyBase * sinA);
+      const gy = Math.round(gxBase * sinA + gyBase * cosA);
+      const bx = Math.round(bxBase * cosA - byBase * sinA);
+      const by = Math.round(bxBase * sinA + byBase * cosA);
       const mix = numParam(p, 'intensity', 100) / 100;
 
       for (let y = 0; y < h; y++) {
@@ -888,6 +1326,7 @@ export function applyEffectsToCanvas(
 
     if (id === 'chromatic-aberration') {
       const rShift = numParam(p, 'redShift', 10) / 100;
+      const gShift = numParam(p, 'greenShift', 0) / 100;
       const bShift = numParam(p, 'blueShift', -10) / 100;
       const cx = (numParam(p, 'centerX', 50) / 100) * w;
       const cy = (numParam(p, 'centerY', 50) / 100) * h;
@@ -899,10 +1338,13 @@ export function applyEffectsToCanvas(
           const dy = y - cy;
           const rx = clamp(Math.round(cx + dx * (1 - rShift)), 0, w - 1);
           const ry = clamp(Math.round(cy + dy * (1 - rShift)), 0, h - 1);
+          const gx = clamp(Math.round(cx + dx * (1 - gShift)), 0, w - 1);
+          const gy = clamp(Math.round(cy + dy * (1 - gShift)), 0, h - 1);
           const bx = clamp(Math.round(cx + dx * (1 - bShift)), 0, w - 1);
           const by = clamp(Math.round(cy + dy * (1 - bShift)), 0, h - 1);
           const i = (y * w + x) * 4;
           dst[i] = lerp(src[i], src[(ry * w + rx) * 4], mix);
+          dst[i + 1] = lerp(src[i + 1], src[(gy * w + gx) * 4 + 1], mix);
           dst[i + 2] = lerp(src[i + 2], src[(by * w + bx) * 4 + 2], mix);
         }
       }
@@ -924,7 +1366,6 @@ export function applyEffectsToCanvas(
       const horizTear = numParam(p, 'horizontalDistortion', numParam(p, 'shift', 32));
       const rgbSep = Math.round(numParam(p, 'rgbSeparation', numParam(p, 'chromaShift', 10)));
 
-      // Generate row offsets
       const rowOffset = new Int32Array(h);
       if (id === 'screen-tear') {
         const tearY = Math.floor((numParam(p, 'tearY', 52) / 100) * h);
@@ -939,10 +1380,12 @@ export function applyEffectsToCanvas(
       } else if (id === 'vhs-tracking' || id === 'tape-distortion' || id === 'vhs') {
         const trackY = ((ctxInfo.time * 0.35) % 1) * h;
         const barH = h * 0.14;
+        const trackNoise = id === 'vhs' ? numParam(p, 'trackingNoise', 45) / 100 : 1;
+        const jitterAmt = id === 'vhs' ? numParam(p, 'jitter', 35) / 100 : 1;
         for (let y = 0; y < h; y++) {
           const dist = Math.abs(y - trackY);
-          const warble = Math.sin(y * 0.08 + ctxInfo.time * 12) * 4 * intensity;
-          const trackPush = dist < barH ? (Math.sin((y - trackY) * 0.4) * 26 * intensity) : 0;
+          const warble = Math.sin(y * 0.08 + ctxInfo.time * 12) * 6 * intensity * jitterAmt;
+          const trackPush = dist < barH ? (Math.sin((y - trackY) * 0.4) * 28 * intensity * trackNoise) : 0;
           rowOffset[y] = Math.round(warble + trackPush);
         }
       } else if (id !== 'scanlines' && id !== 'crt-screen') {
@@ -961,19 +1404,30 @@ export function applyEffectsToCanvas(
           ? numParam(p, 'scanlines', 35) / 100
           : numParam(p, 'scanlineAmount', 20) / 100;
       const lineStep = Math.max(2, Math.round(numParam(p, 'spacing', 4)));
+      const lineThick = id === 'scanlines' ? Math.max(1, Math.round(numParam(p, 'lineThickness', 2))) : 1;
+      const scanCurve = id === 'scanlines' || id === 'crt-screen' ? numParam(p, 'curvature', 0) / 100 : 0;
 
       for (let y = 0; y < h; y++) {
         const off = rowOffset[y];
-        const scanMul = (y % lineStep === 0 && scanDark > 0.01) ? (1 - scanDark * 0.65) : 1;
+        const scanMul = (y % lineStep < lineThick && scanDark > 0.01) ? (1 - scanDark * 0.65) : 1;
         for (let x = 0; x < w; x++) {
-          const sx = ((x + off) % w + w) % w;
+          let sx = ((x + off) % w + w) % w;
+          let sy = y;
+          if (scanCurve > 0.02) {
+            const nx = (x - w / 2) / (w / 2);
+            const ny = (y - h / 2) / (h / 2);
+            const r2 = nx * nx + ny * ny;
+            const f = 1 + scanCurve * 0.35 * r2;
+            sx = clamp(Math.round(w / 2 + nx * f * (w / 2)), 0, w - 1);
+            sy = clamp(Math.round(h / 2 + ny * f * (h / 2)), 0, h - 1);
+          }
           const rx = clamp(sx + rgbSep, 0, w - 1);
           const bx = clamp(sx - rgbSep, 0, w - 1);
           const di = (y * w + x) * 4;
-          const si = (y * w + sx) * 4;
-          let r = src[(y * w + rx) * 4] * scanMul;
+          const si = (sy * w + sx) * 4;
+          let r = src[(sy * w + rx) * 4] * scanMul;
           let g = src[si + 1] * scanMul;
-          let b = src[(y * w + bx) * 4 + 2] * scanMul;
+          let b = src[(sy * w + bx) * 4 + 2] * scanMul;
 
           if (id === 'old-tv') {
             const lum = r * 0.3 + g * 0.59 + b * 0.11;
@@ -1099,51 +1553,124 @@ export function applyEffectsToCanvas(
       continue;
     }
 
+    if (id === 'time-displacement') {
+      const maxOff = numParam(p, 'maxOffset', 35) / 100;
+      const bands = Math.max(2, numParam(p, 'bands', 10));
+      const pattern = strParam(p, 'pattern', 'horizontal-wave');
+      const spd = numParam(p, 'speed', 2.0);
+      const maxShiftPx = Math.round(maxOff * w * 0.16);
+      const phase = ctxInfo.time * spd;
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const maxRad = Math.max(1, Math.hypot(cx, cy));
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          let tWave = 0;
+          if (pattern === 'vertical-scan') {
+            tWave = Math.sin((x / w) * bands * Math.PI + phase);
+          } else if (pattern === 'radial-ripple') {
+            const dist = Math.hypot(x - cx, y - cy) / maxRad;
+            tWave = Math.sin(dist * bands * Math.PI - phase);
+          } else {
+            tWave = Math.sin((y / h) * bands * Math.PI + phase);
+          }
+          const shiftX = Math.round(tWave * maxShiftPx);
+          const shiftY = pattern === 'vertical-scan' ? Math.round(tWave * maxShiftPx * 0.65) : 0;
+          const sx = clamp(x + shiftX, 0, w - 1);
+          const sy = clamp(y + shiftY, 0, h - 1);
+          const sxLag = clamp(x - Math.round(shiftX * 0.6), 0, w - 1);
+          const si = (sy * w + sx) * 4;
+          const li = (sy * w + sxLag) * 4;
+          dst[i] = lerp(src[si], src[li], 0.35 * maxOff);
+          dst[i + 1] = src[si + 1];
+          dst[i + 2] = lerp(src[si + 2], src[li + 2], 0.45 * maxOff);
+          dst[i + 3] = src[si + 3];
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+      continue;
+    }
+
     // ============= DISTORTION EFFECTS =============
     if (
       id === 'wave-warp' || id === 'turbulent-displace' || id === 'ripple' ||
       id === 'twirl' || id === 'spherize' || id === 'bulge' || id === 'pinch' ||
       id === 'fisheye' || id === 'lens-distortion' || id === 'displacement-map' ||
-      id === 'perspective-warp' || id === 'mesh-warp' || id === 'liquify' ||
+      id === 'corner-pin' || id === 'perspective-warp' || id === 'mesh-warp' || id === 'liquify' ||
       id === 'heat-distortion' || id === 'water-distortion' || id === 'rolling-distortion' ||
       id === 'mirror-distortion' || id === 'kaleidoscope' || id === 'stretch' || id === 'skew'
     ) {
       const cx = (numParam(p, 'centerX', 50) / 100) * w;
       const cy = (numParam(p, 'centerY', 50) / 100) * h;
       const maxR = Math.min(w, h) * 0.5;
+      const edgeMode = strParam(p, 'edgeBehavior', 'clamp');
+      const liquifyStrokes = id === 'liquify' ? parseLiquifyStrokes(strParam(p, 'strokesJson', '[]')) : [];
+      const cornerMatrix =
+        id === 'corner-pin'
+          ? computeInverseQuadMatrix([
+              [(numParam(p, 'topLeftX', 6) / 100) * w, (numParam(p, 'topLeftY', 8) / 100) * h],
+              [(numParam(p, 'topRightX', 94) / 100) * w, (numParam(p, 'topRightY', 8) / 100) * h],
+              [(numParam(p, 'bottomRightX', 100) / 100) * w, (numParam(p, 'bottomRightY', 100) / 100) * h],
+              [(numParam(p, 'bottomLeftX', 0) / 100) * w, (numParam(p, 'bottomLeftY', 100) / 100) * h],
+            ])
+          : null;
 
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
           let sx = x;
           let sy = y;
+          let outAlpha = -1;
 
-          if (id === 'wave-warp') {
+          if (id === 'corner-pin' && cornerMatrix) {
+            const denom = cornerMatrix[6] * x + cornerMatrix[7] * y + cornerMatrix[8];
+            const u = (cornerMatrix[0] * x + cornerMatrix[1] * y + cornerMatrix[2]) / denom;
+            const v = (cornerMatrix[3] * x + cornerMatrix[4] * y + cornerMatrix[5]) / denom;
+            if (u < 0 || u > 1 || v < 0 || v > 1 || !Number.isFinite(u) || !Number.isFinite(v)) {
+              outAlpha = 0;
+            } else {
+              sx = u * (w - 1);
+              sy = v * (h - 1);
+            }
+          } else if (id === 'wave-warp') {
             const wh = numParam(p, 'waveHeight', 18);
             const ww = Math.max(8, numParam(p, 'waveWidth', 120));
             const dir = (numParam(p, 'direction', 0) * Math.PI) / 180;
             const spd = numParam(p, 'speed', 2);
+            const wType = strParam(p, 'waveType', 'sine');
             const proj = x * Math.cos(dir) + y * Math.sin(dir);
-            const off = Math.sin((proj / ww) * Math.PI * 2 + ctxInfo.time * spd * 3) * wh;
+            const phase = (proj / ww) + (ctxInfo.time * spd * 0.5);
+            const frac = ((phase % 1) + 1) % 1;
+            let waveVal = Math.sin(phase * Math.PI * 2);
+            if (wType === 'triangle') waveVal = 1 - 4 * Math.abs(Math.round(frac - 0.25) - (frac - 0.25));
+            else if (wType === 'square') waveVal = frac < 0.5 ? 1 : -1;
+            else if (wType === 'sawtooth') waveVal = frac * 2 - 1;
+            const off = waveVal * wh;
             sx = x - Math.sin(dir) * off;
             sy = y + Math.cos(dir) * off;
           } else if (id === 'turbulent-displace' || id === 'heat-distortion' || id === 'water-distortion') {
             const amt = numParam(p, id === 'water-distortion' ? 'waveDepth' : id === 'heat-distortion' ? 'intensity' : 'amount', 24);
             const sz = Math.max(8, numParam(p, 'size', 60));
+            const octaves = clamp(Math.round(numParam(p, 'complexity', 3)), 1, 5);
             const evo = numParam(p, 'evolution', 0) * 0.02 + ctxInfo.time * numParam(p, 'speed', 1.2) * 0.9;
-            const n1 = fbm2D(x / sz + evo, y / sz, 2, 11) * 2 - 1;
-            const n2 = fbm2D(x / sz, y / sz + evo + 5.7, 2, 23) * 2 - 1;
+            const n1 = fbm2D(x / sz + evo, y / sz, octaves, 11) * 2 - 1;
+            const n2 = fbm2D(x / sz, y / sz + evo + 5.7, octaves, 23) * 2 - 1;
             sx = x + n1 * amt;
             sy = y + n2 * amt;
           } else if (id === 'ripple') {
             const amt = numParam(p, 'amount', 16);
             const freq = numParam(p, 'frequency', 18);
             const spd = numParam(p, 'speed', 3);
+            const rad = (numParam(p, 'radius', 75) / 100) * Math.max(w, h) * 0.65;
             const dx = x - cx;
             const dy = y - cy;
             const dist = Math.hypot(dx, dy) || 1;
-            const wave = Math.sin((dist / maxR) * freq - ctxInfo.time * spd * 4) * amt;
-            sx = x + (dx / dist) * wave;
-            sy = y + (dy / dist) * wave;
+            if (dist < rad) {
+              const atten = 1 - dist / rad;
+              const wave = Math.sin((dist / maxR) * freq - ctxInfo.time * spd * 4) * amt * atten;
+              sx = x + (dx / dist) * wave;
+              sy = y + (dy / dist) * wave;
+            }
           } else if (id === 'twirl') {
             const angle = (numParam(p, 'angle', 90) * Math.PI) / 180;
             const rad = (numParam(p, 'radius', 55) / 100) * maxR;
@@ -1193,12 +1720,24 @@ export function applyEffectsToCanvas(
             const vd = numParam(p, 'vertDisp', 24);
             const ch = strParam(p, 'channel', 'luma');
             const si = (y * w + x) * 4;
-            const val = ch === 'red' ? src[si] / 255 : ch === 'green' ? src[si + 1] / 255 : (src[si] * 0.3 + src[si + 1] * 0.59 + src[si + 2] * 0.11) / 255;
+            let val = 0.5;
+            if (ch === 'noise') {
+              val = fbm2D(x / 40, y / 40, 2, 7);
+            } else if (ch === 'wave') {
+              val = 0.5 + 0.5 * Math.sin(x * 0.04 + y * 0.04);
+            } else if (ch === 'red') {
+              val = src[si] / 255;
+            } else if (ch === 'green') {
+              val = src[si + 1] / 255;
+            } else {
+              val = (src[si] * 0.3 + src[si + 1] * 0.59 + src[si + 2] * 0.11) / 255;
+            }
             sx = x + (val - 0.5) * 2 * hd;
             sy = y + (val - 0.5) * 2 * vd;
           } else if (id === 'perspective-warp') {
-            const tx = numParam(p, 'tiltX', 20) / 100;
-            const ty = numParam(p, 'tiltY', 0) / 100;
+            const scale = numParam(p, 'distortionScale', 100) / 100;
+            const tx = (numParam(p, 'tiltX', 20) / 100) * scale;
+            const ty = (numParam(p, 'tiltY', 0) / 100) * scale;
             const ny = (y / h) - 0.5;
             const nx = (x / w) - 0.5;
             sx = w / 2 + (nx * w) / Math.max(0.25, 1 + ny * tx);
@@ -1209,33 +1748,75 @@ export function applyEffectsToCanvas(
             sx = x + Math.sin((y / h) * Math.PI) * bx;
             sy = y + Math.sin((x / w) * Math.PI) * by;
           } else if (id === 'liquify') {
-            const px = numParam(p, 'pushX', 28);
-            const py = numParam(p, 'pushY', -18);
-            const rad = (numParam(p, 'radius', 45) / 100) * maxR;
-            const d = Math.hypot(x - w / 2, y - h / 2);
-            if (d < rad) {
-              const f = Math.pow(1 - d / rad, 2);
-              sx = x - px * f;
-              sy = y - py * f;
+            let lx = x;
+            let ly = y;
+            for (const st of liquifyStrokes) {
+              const bx = st.x2 * w;
+              const by = st.y2 * h;
+              const rad = Math.max(8, st.size * Math.min(w, h));
+              const d = Math.hypot(lx - bx, ly - by);
+              if (d < rad && d > 0.01) {
+                const f = Math.pow(1 - d / rad, 2) * st.strength;
+                if (st.mode === 'pull') {
+                  lx = lerp(lx, bx, f * 0.65);
+                  ly = lerp(ly, by, f * 0.65);
+                } else if (st.mode === 'swirl') {
+                  const th = f * Math.PI * 1.25;
+                  const dx = lx - bx;
+                  const dy = ly - by;
+                  lx = bx + dx * Math.cos(th) - dy * Math.sin(th);
+                  ly = by + dx * Math.sin(th) + dy * Math.cos(th);
+                } else {
+                  lx -= (st.x2 - st.x1) * w * f * 1.4;
+                  ly -= (st.y2 - st.y1) * h * f * 1.4;
+                }
+              }
             }
+            const px = numParam(p, 'pushX', 0);
+            const py = numParam(p, 'pushY', 0);
+            if (Math.abs(px) > 0.1 || Math.abs(py) > 0.1) {
+              const rad = (numParam(p, 'brushSize', numParam(p, 'radius', 45)) / 100) * maxR;
+              const d = Math.hypot(lx - w / 2, ly - h / 2);
+              if (d < rad) {
+                const f = Math.pow(1 - d / rad, 2);
+                lx -= px * f;
+                ly -= py * f;
+              }
+            }
+            sx = lx;
+            sy = ly;
           } else if (id === 'rolling-distortion') {
             const skew = numParam(p, 'skewAmount', 25);
             const spd = numParam(p, 'speed', 4);
             sx = x + Math.sin((y / h) * Math.PI * 2 + ctxInfo.time * spd) * skew;
           } else if (id === 'mirror-distortion') {
             const axis = strParam(p, 'axis', 'horizontal');
-            if (axis === 'horizontal' || axis === 'quad') {
-              sx = x > w / 2 ? w - 1 - x : x;
-            }
-            if (axis === 'vertical' || axis === 'quad') {
-              sy = y > h / 2 ? h - 1 - y : y;
+            const mAng = (numParam(p, 'angle', 0) * Math.PI) / 180;
+            const off = numParam(p, 'centerOffset', 0) / 100;
+            const mcx = w * (0.5 + off);
+            const mcy = h * (0.5 + off);
+            if (axis === 'diagonal') {
+              const rx = (x - mcx) * Math.cos(mAng) - (y - mcy) * Math.sin(mAng);
+              const ry = (x - mcx) * Math.sin(mAng) + (y - mcy) * Math.cos(mAng);
+              if (rx > ry) {
+                sx = mcx + ry * Math.cos(-mAng) - rx * Math.sin(-mAng);
+                sy = mcy + ry * Math.sin(-mAng) + rx * Math.cos(-mAng);
+              }
+            } else {
+              if (axis === 'horizontal' || axis === 'quad') {
+                sx = x > mcx ? Math.max(0, mcx - (x - mcx)) : x;
+              }
+              if (axis === 'vertical' || axis === 'quad') {
+                sy = y > mcy ? Math.max(0, mcy - (y - mcy)) : y;
+              }
             }
           } else if (id === 'kaleidoscope') {
             const segs = Math.max(3, Math.round(numParam(p, 'segments', 6)));
             const rot = (numParam(p, 'rotation', 0) * Math.PI) / 180;
+            const zoom = Math.max(0.25, numParam(p, 'zoom', 100) / 100);
             const dx = x - w / 2;
             const dy = y - h / 2;
-            const r = Math.hypot(dx, dy);
+            const r = Math.hypot(dx, dy) / zoom;
             let theta = Math.atan2(dy, dx) + rot;
             const sector = (Math.PI * 2) / segs;
             theta = ((theta % sector) + sector) % sector;
@@ -1254,9 +1835,25 @@ export function applyEffectsToCanvas(
             sy = y + (x - w / 2) * ky;
           }
 
-          const ix = clamp(Math.round(sx), 0, w - 1);
-          const iy = clamp(Math.round(sy), 0, h - 1);
           const di = (y * w + x) * 4;
+          if (outAlpha === 0) {
+            dst[di + 3] = 0;
+            continue;
+          }
+          let ix: number;
+          let iy: number;
+          if (edgeMode === 'wrap') {
+            ix = ((Math.round(sx) % w) + w) % w;
+            iy = ((Math.round(sy) % h) + h) % h;
+          } else if (edgeMode === 'mirror') {
+            const mx = Math.abs(Math.round(sx)) % (w * 2);
+            const my = Math.abs(Math.round(sy)) % (h * 2);
+            ix = mx >= w ? w * 2 - 1 - mx : mx;
+            iy = my >= h ? h * 2 - 1 - my : my;
+          } else {
+            ix = clamp(Math.round(sx), 0, w - 1);
+            iy = clamp(Math.round(sy), 0, h - 1);
+          }
           const si = (iy * w + ix) * 4;
           dst[di] = src[si];
           dst[di + 1] = src[si + 1];
@@ -1273,10 +1870,14 @@ export function applyEffectsToCanvas(
       const bw = Math.max(2, Math.round(numParam(p, id === 'mosaic' ? 'blockWidth' : 'pixelSize', 14)));
       const bh = Math.max(2, Math.round(numParam(p, id === 'mosaic' ? 'blockHeight' : 'pixelSize', 14)));
       const levels = id === 'pixel-art' ? Math.max(2, Math.round(numParam(p, 'paletteLevels', 5))) : 0;
+      const shape = id === 'pixelate' ? strParam(p, 'shape', 'square') : 'square';
+      const sharpness = id === 'mosaic' ? numParam(p, 'sharpness', 100) / 100 : 1;
       for (let by = 0; by < h; by += bh) {
         for (let bx = 0; bx < w; bx += bw) {
-          const sx = clamp(bx + Math.floor(bw / 2), 0, w - 1);
-          const sy = clamp(by + Math.floor(bh / 2), 0, h - 1);
+          const cx = bx + bw / 2;
+          const cy = by + bh / 2;
+          const sx = clamp(Math.floor(cx), 0, w - 1);
+          const sy = clamp(Math.floor(cy), 0, h - 1);
           const si = (sy * w + sx) * 4;
           let r = src[si];
           let g = src[si + 1];
@@ -1290,9 +1891,22 @@ export function applyEffectsToCanvas(
           for (let yy = by; yy < Math.min(h, by + bh); yy++) {
             for (let xx = bx; xx < Math.min(w, bx + bw); xx++) {
               const di = (yy * w + xx) * 4;
-              dst[di] = r;
-              dst[di + 1] = g;
-              dst[di + 2] = b;
+              if (shape === 'circle') {
+                const dist = Math.hypot(xx - cx, yy - cy);
+                if (dist > bw * 0.46) {
+                  dst[di] = r * 0.2; dst[di + 1] = g * 0.2; dst[di + 2] = b * 0.2;
+                  continue;
+                }
+              } else if (shape === 'diamond') {
+                const md = Math.abs(xx - cx) + Math.abs(yy - cy);
+                if (md > bw * 0.52) {
+                  dst[di] = r * 0.28; dst[di + 1] = g * 0.28; dst[di + 2] = b * 0.28;
+                  continue;
+                }
+              }
+              dst[di] = lerp(src[di], r, sharpness);
+              dst[di + 1] = lerp(src[di + 1], g, sharpness);
+              dst[di + 2] = lerp(src[di + 2], b, sharpness);
             }
           }
         }
@@ -1303,16 +1917,26 @@ export function applyEffectsToCanvas(
 
     if (id === 'halftone' || id === 'comic-book') {
       const dotSize = Math.max(3, Math.round(numParam(p, 'dotSize', 8)));
-      const colorDots = boolParam(p, 'color', id === 'comic-book');
+      const ang = (numParam(p, 'angle', 45) * Math.PI) / 180;
+      const con = numParam(p, 'contrast', 100) / 100;
+      const colorMode = strParam(p, 'colorMode', 'monochrome');
+      const colorDots = id === 'comic-book' || colorMode === 'color' || boolParam(p, 'color', false);
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
-          const gx = Math.floor(x / dotSize) * dotSize + dotSize / 2;
-          const gy = Math.floor(y / dotSize) * dotSize + dotSize / 2;
+          const rx = x * cosA - y * sinA;
+          const ry = x * sinA + y * cosA;
+          const gxR = Math.floor(rx / dotSize) * dotSize + dotSize / 2;
+          const gyR = Math.floor(ry / dotSize) * dotSize + dotSize / 2;
+          const gx = gxR * cosA + gyR * sinA;
+          const gy = -gxR * sinA + gyR * cosA;
           const cx = clamp(Math.round(gx), 0, w - 1);
           const cy = clamp(Math.round(gy), 0, h - 1);
           const ci = (cy * w + cx) * 4;
-          const lum = (src[ci] * 0.3 + src[ci + 1] * 0.59 + src[ci + 2] * 0.11) / 255;
-          const dist = Math.hypot(x - gx, y - gy) / (dotSize * 0.7);
+          const rawLum = (src[ci] * 0.3 + src[ci + 1] * 0.59 + src[ci + 2] * 0.11) / 255;
+          const lum = clamp((rawLum - 0.5) * con + 0.5, 0, 1);
+          const dist = Math.hypot(rx - gxR, ry - gyR) / (dotSize * 0.7);
           const radius = id === 'comic-book' ? (1 - lum * 0.7) : (1 - lum);
           const i = (y * w + x) * 4;
           if (colorDots) {
@@ -1355,27 +1979,36 @@ export function applyEffectsToCanvas(
     if (
       id === 'edge-detection' || id === 'sketch' || id === 'pencil-drawing' ||
       id === 'cartoon' || id === 'edge-glow' || id === 'neon-outline' ||
-      id === 'color-outline' || id === 'emboss' || id === 'sharpen' || id === 'unsharp-mask'
+      id === 'color-outline' || id === 'emboss' || id === 'sharpen' || id === 'sharpen-details' || id === 'unsharp-mask'
     ) {
-      const sens = numParam(p, 'sensitivity', numParam(p, 'detail', numParam(p, 'strokeContrast', numParam(p, 'amount', 100)))) / 100;
+      const sens = numParam(p, 'sensitivity', numParam(p, 'detail', numParam(p, 'strokeContrast', numParam(p, 'detailStrength', numParam(p, 'amount', 100))))) / 100;
       const outlineRgb = hexToRgb(strParam(p, 'color', '#38bdf8'));
       const celLevels = Math.max(3, Math.round(numParam(p, 'colorLevels', 6)));
       const edgeStr = numParam(p, 'edgeStrength', 75) / 100;
       const glowMix = numParam(p, 'glowMix', 35) / 100;
       const invertSketch = id === 'sketch' || id === 'pencil-drawing' || (id === 'edge-detection' && boolParam(p, 'invert', false));
+      const sketchInv = id === 'sketch' && boolParam(p, 'invert', false);
+      const bgBright = id === 'sketch' ? clamp(numParam(p, 'backgroundBrightness', 96) * 2.55, 60, 255) : 248;
+      const edgeThresh = id === 'edge-detection' ? numParam(p, 'threshold', 20) : 0;
+      const edgeColorMode = id === 'edge-detection' ? strParam(p, 'colorMode', 'grayscale') : 'grayscale';
 
       for (let y = 1; y < h - 1; y++) {
         for (let x = 1; x < w - 1; x++) {
           const i = (y * w + x) * 4;
           const idx = (ox: number, oy: number) => ((y + oy) * w + (x + ox)) * 4;
 
-          if (id === 'sharpen' || id === 'unsharp-mask') {
-            const s = id === 'sharpen' ? sens * 0.8 : sens * 0.9;
+          if (id === 'sharpen' || id === 'unsharp-mask' || id === 'sharpen-details') {
+            const s = id === 'sharpen-details' ? sens * 1.15 : id === 'sharpen' ? sens * 0.85 : sens * 0.9;
+            const clarity = id === 'sharpen-details' ? numParam(p, 'clarity', 35) / 100 : 0;
+            const thresh = id === 'unsharp-mask' || id === 'sharpen' ? numParam(p, 'threshold', id === 'unsharp-mask' ? 12 : 0) : 0;
             for (let c = 0; c < 3; c++) {
               const blurAvg = (src[idx(-1, 0) + c] + src[idx(1, 0) + c] + src[idx(0, -1) + c] + src[idx(0, 1) + c]) * 0.25;
               const diff = src[i + c] - blurAvg;
-              const thresh = id === 'unsharp-mask' ? numParam(p, 'threshold', 12) : 0;
-              dst[i + c] = Math.abs(diff) > thresh ? clamp(src[i + c] + diff * s * 2.2, 0, 255) : src[i + c];
+              let val = Math.abs(diff) > thresh ? src[i + c] + diff * s * 2.2 : src[i + c];
+              if (clarity > 0.01) {
+                val = (val - 128) * (1 + clarity * 0.28) + 128;
+              }
+              dst[i + c] = clamp(val, 0, 255);
             }
             continue;
           }
@@ -1383,8 +2016,11 @@ export function applyEffectsToCanvas(
           if (id === 'emboss') {
             const depth = numParam(p, 'depth', 100) / 100;
             const mix = numParam(p, 'mix', 85) / 100;
-            const tl = src[idx(-1, -1)];
-            const br = src[idx(1, 1)];
+            const dir = (numParam(p, 'direction', 135) * Math.PI) / 180;
+            const dx = clamp(Math.round(Math.cos(dir)), -1, 1);
+            const dy = clamp(Math.round(Math.sin(dir)), -1, 1);
+            const tl = src[idx(-dx, -dy)];
+            const br = src[idx(dx, dy)];
             const val = clamp(128 + (br - tl) * depth * 1.8, 0, 255);
             dst[i] = lerp(src[i], val, mix);
             dst[i + 1] = lerp(src[i + 1], val, mix);
@@ -1392,21 +2028,23 @@ export function applyEffectsToCanvas(
             continue;
           }
 
-          // Sobel luminance gradient
           const lumAt = (ox: number, oy: number) => {
             const k = idx(ox, oy);
             return src[k] * 0.3 + src[k + 1] * 0.59 + src[k + 2] * 0.11;
           };
           const gx = -lumAt(-1, -1) + lumAt(1, -1) - 2 * lumAt(-1, 0) + 2 * lumAt(1, 0) - lumAt(-1, 1) + lumAt(1, 1);
           const gy = -lumAt(-1, -1) - 2 * lumAt(0, -1) - lumAt(1, -1) + lumAt(-1, 1) + 2 * lumAt(0, 1) + lumAt(1, 1);
-          const mag = clamp(Math.hypot(gx, gy) * sens * 0.8, 0, 255);
+          const rawMag = Math.hypot(gx, gy) * sens * 0.8;
+          const mag = rawMag < edgeThresh ? 0 : clamp(rawMag, 0, 255);
 
           if (id === 'cartoon') {
             const step = 255 / (celLevels - 1);
             const r = Math.round(src[i] / step) * step;
             const g = Math.round(src[i + 1] / step) * step;
             const b = Math.round(src[i + 2] / step) * step;
-            const ink = mag > 70 ? clamp((1 - edgeStr * 0.9), 0.05, 1) : 1;
+            const thick = numParam(p, 'edgeThickness', 1.5);
+            const cut = Math.max(30, 82 - thick * 12);
+            const ink = mag > cut ? clamp((1 - edgeStr * 0.9), 0.05, 1) : 1;
             dst[i] = r * ink;
             dst[i + 1] = g * ink;
             dst[i + 2] = b * ink;
@@ -1422,11 +2060,21 @@ export function applyEffectsToCanvas(
             dst[i + 1] = lerp(src[i + 1], outlineRgb.g, e);
             dst[i + 2] = lerp(src[i + 2], outlineRgb.b, e);
           } else if (invertSketch) {
-            const v = clamp(248 - mag, 15, 250);
+            const v = sketchInv ? clamp(mag, 15, 250) : clamp(bgBright - mag, 15, bgBright);
             const warm = id === 'pencil-drawing' ? (numParam(p, 'paperTint', 30) / 100) * 14 : 0;
             dst[i] = v;
             dst[i + 1] = clamp(v - warm * 0.3, 0, 255);
             dst[i + 2] = clamp(v - warm, 0, 255);
+          } else if (edgeColorMode === 'color') {
+            const f = mag / 255;
+            dst[i] = clamp(src[i] * f * 1.4, 0, 255);
+            dst[i + 1] = clamp(src[i + 1] * f * 1.4, 0, 255);
+            dst[i + 2] = clamp(src[i + 2] * f * 1.4, 0, 255);
+          } else if (edgeColorMode === 'neon') {
+            const f = mag / 255;
+            dst[i] = clamp(f * 56, 0, 255);
+            dst[i + 1] = clamp(f * 210, 0, 255);
+            dst[i + 2] = clamp(f * 255, 0, 255);
           } else {
             dst[i] = mag;
             dst[i + 1] = mag;
@@ -1440,9 +2088,11 @@ export function applyEffectsToCanvas(
 
     if (id === 'oil-painting' || id === 'watercolor' || id === 'surface-blur' || id === 'bilateral-blur') {
       const levels = id === 'oil-painting' ? numParam(p, 'levels', 12) : 0;
-      const rad = Math.max(1, Math.round(numParam(p, id === 'oil-painting' ? 'brushSize' : id === 'bilateral-blur' ? 'spatialSigma' : 'radius', 4)));
+      const rad = Math.max(1, Math.round(numParam(p, id === 'oil-painting' ? 'brushSize' : id === 'watercolor' ? 'pigmentSpread' : id === 'bilateral-blur' ? 'spatialSigma' : 'radius', 4)));
       const rangeThresh = numParam(p, id === 'bilateral-blur' ? 'rangeSigma' : 'threshold', 32);
       const stepSkip = w * h > 320 * 240 ? 2 : 1;
+      const wcEdgeDark = id === 'watercolor' ? numParam(p, 'edgeDarkness', 35) / 100 : 0;
+      const oilCon = id === 'oil-painting' ? numParam(p, 'strokeContrast', 60) / 100 : 0;
 
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
@@ -1472,10 +2122,20 @@ export function applyEffectsToCanvas(
             r = Math.round(r / st) * st;
             g = Math.round(g / st) * st;
             b = Math.round(b / st) * st;
+            if (oilCon > 0.05) {
+              r = (r - 128) * (1 + oilCon * 0.25) + 128;
+              g = (g - 128) * (1 + oilCon * 0.25) + 128;
+              b = (b - 128) * (1 + oilCon * 0.25) + 128;
+            }
           }
-          dst[i] = r;
-          dst[i + 1] = g;
-          dst[i + 2] = b;
+          if (wcEdgeDark > 0.05) {
+            const edgeDiff = (Math.abs(r - cr) + Math.abs(g - cg) + Math.abs(b - cb)) / 255;
+            const darkFactor = 1 - clamp(edgeDiff * wcEdgeDark * 0.9, 0, 0.45);
+            r *= darkFactor; g *= darkFactor; b *= darkFactor;
+          }
+          dst[i] = clamp(r, 0, 255);
+          dst[i + 1] = clamp(g, 0, 255);
+          dst[i + 2] = clamp(b, 0, 255);
         }
       }
       ctx.putImageData(imgData, 0, 0);
@@ -1535,9 +2195,37 @@ export function applyEffectsToCanvas(
     // ============= PER-PIXEL COLOR, NOISE, FILM & STYLIZE =============
     const rng = seededRandom(Math.round(ctxInfo.time * 60 + 13));
     const customLut = ctxInfo.lutData;
-    const isAnimatedGrain = boolParam(p, 'animated', true);
+    const isAnimatedGrain = id === 'noise' ? boolParam(p, 'animateNoise', true) : boolParam(p, 'animated', true);
     const grainFrameSeed = isAnimatedGrain ? Math.floor(ctxInfo.time * 24) : 1;
     const gRng = seededRandom(777 + grainFrameSeed * 31);
+
+    // Precompute Curves LUTs if active
+    let curvesRgbLut: Uint8ClampedArray | null = null;
+    let curvesRedLut: Uint8ClampedArray | null = null;
+    let curvesGreenLut: Uint8ClampedArray | null = null;
+    let curvesBlueLut: Uint8ClampedArray | null = null;
+    if (id === 'curves') {
+      let parsed: Record<string, number[][]> = {};
+      try {
+        parsed = JSON.parse(strParam(p, 'curvePoints', '{}'));
+      } catch {
+        parsed = {};
+      }
+      const midDelta = numParam(p, 'midtones', 0) * 1.1;
+      const shDelta = numParam(p, 'shadows', 0);
+      const hiDelta = numParam(p, 'highlights', 0);
+      curvesRgbLut = buildCurveLut(parsed.rgb, midDelta);
+      curvesRedLut = buildCurveLut(parsed.red);
+      curvesGreenLut = buildCurveLut(parsed.green);
+      curvesBlueLut = buildCurveLut(parsed.blue);
+      if (Math.abs(shDelta) > 0.1 || Math.abs(hiDelta) > 0.1) {
+        for (let k = 0; k < 256; k++) {
+          const t = k / 255;
+          const extra = (1 - t) * (1 - t) * shDelta + t * t * hiDelta;
+          curvesRgbLut[k] = clamp(curvesRgbLut[k] + extra, 0, 255);
+        }
+      }
+    }
 
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
@@ -1547,6 +2235,15 @@ export function applyEffectsToCanvas(
         let b = src[i + 2];
 
         switch (id) {
+          case 'brightness-contrast': {
+            const br = (numParam(p, 'brightness', 12) / 100) * 255;
+            const c = numParam(p, 'contrast', 20) / 100;
+            const f = (1 + c) / Math.max(0.05, 1 - c * 0.7);
+            r = (r + br - 128) * f + 128;
+            g = (g + br - 128) * f + 128;
+            b = (b + br - 128) * f + 128;
+            break;
+          }
           case 'brightness': {
             const off = (numParam(p, 'amount', 18) / 100) * 255;
             r += off; g += off; b += off;
@@ -1562,7 +2259,11 @@ export function applyEffectsToCanvas(
           }
           case 'exposure': {
             const mult = Math.pow(2, numParam(p, 'stops', 0.5));
-            r *= mult; g *= mult; b *= mult;
+            const off = numParam(p, 'offset', 0) * 255;
+            const invGam = 1 / Math.max(0.15, numParam(p, 'gamma', 1.0));
+            r = 255 * Math.pow(clamp((r * mult + off) / 255, 0, 1), invGam);
+            g = 255 * Math.pow(clamp((g * mult + off) / 255, 0, 1), invGam);
+            b = 255 * Math.pow(clamp((b * mult + off) / 255, 0, 1), invGam);
             break;
           }
           case 'gamma': {
@@ -1570,6 +2271,24 @@ export function applyEffectsToCanvas(
             r = 255 * Math.pow(r / 255, invG);
             g = 255 * Math.pow(g / 255, invG);
             b = 255 * Math.pow(b / 255, invG);
+            break;
+          }
+          case 'hue-saturation': {
+            const deg = (numParam(p, 'hue', 0) * Math.PI) / 180;
+            if (Math.abs(deg) > 0.001) {
+              const cosA = Math.cos(deg);
+              const sinA = Math.sin(deg);
+              const nr = r * (0.213 + cosA * 0.787 - sinA * 0.213) + g * (0.715 - cosA * 0.715 - sinA * 0.715) + b * (0.072 - cosA * 0.072 + sinA * 0.928);
+              const ng = r * (0.213 - cosA * 0.213 + sinA * 0.143) + g * (0.715 + cosA * 0.285 + sinA * 0.140) + b * (0.072 - cosA * 0.072 - sinA * 0.283);
+              const nb = r * (0.213 - cosA * 0.213 - sinA * 0.787) + g * (0.715 - cosA * 0.715 + sinA * 0.715) + b * (0.072 + cosA * 0.928 + sinA * 0.072);
+              r = nr; g = ng; b = nb;
+            }
+            const s = 1 + numParam(p, 'saturation', 25) / 100;
+            const lum = r * 0.299 + g * 0.587 + b * 0.114;
+            const light = (numParam(p, 'lightness', 0) / 100) * 180;
+            r = lum + (r - lum) * s + light;
+            g = lum + (g - lum) * s + light;
+            b = lum + (b - lum) * s + light;
             break;
           }
           case 'saturation': {
@@ -1582,6 +2301,7 @@ export function applyEffectsToCanvas(
           }
           case 'vibrance': {
             const v = numParam(p, 'amount', 40) / 100;
+            const extraSat = numParam(p, 'saturation', 0) / 100;
             const maxC = Math.max(r, g, b);
             const avg = (r + g + b) / 3;
             const amt = ((Math.abs(maxC - avg) * 2) / 255) * v * -1 + v;
@@ -1589,7 +2309,7 @@ export function applyEffectsToCanvas(
             g += (maxC - g) * -amt * 0.5;
             b += (maxC - b) * -amt * 0.5;
             const lum = r * 0.299 + g * 0.587 + b * 0.114;
-            const boost = 1 + amt * 0.7;
+            const boost = 1 + amt * 0.7 + extraSat;
             r = lum + (r - lum) * boost;
             g = lum + (g - lum) * boost;
             b = lum + (b - lum) * boost;
@@ -1597,12 +2317,42 @@ export function applyEffectsToCanvas(
           }
           case 'temperature':
           case 'tint':
+          case 'temperature-tint':
           case 'white-balance': {
             const temp = numParam(p, id === 'temperature' ? 'kelvinShift' : 'temperature', id === 'tint' ? 0 : 20);
             const tint = numParam(p, id === 'tint' ? 'tintShift' : 'tint', 0);
             r += temp * 0.7 + tint * 0.35;
             g -= tint * 0.55;
             b -= temp * 0.7 - tint * 0.35;
+            break;
+          }
+          case 'black-and-white': {
+            const hsv = rgbToHsv(r, g, b);
+            const wR = numParam(p, 'red', 40) / 100;
+            const wY = numParam(p, 'yellow', 60) / 100;
+            const wG = numParam(p, 'green', 40) / 100;
+            const wC = numParam(p, 'cyan', 60) / 100;
+            const wB = numParam(p, 'blue', 20) / 100;
+            const wM = numParam(p, 'magenta', 80) / 100;
+            const h60 = hsv.h / 60;
+            let hueGain = 0.5;
+            if (h60 < 1) hueGain = lerp(wR, wY, h60);
+            else if (h60 < 2) hueGain = lerp(wY, wG, h60 - 1);
+            else if (h60 < 3) hueGain = lerp(wG, wC, h60 - 2);
+            else if (h60 < 4) hueGain = lerp(wC, wB, h60 - 3);
+            else if (h60 < 5) hueGain = lerp(wB, wM, h60 - 4);
+            else hueGain = lerp(wM, wR, h60 - 5);
+            const baseLum = r * 0.299 + g * 0.587 + b * 0.114;
+            const bw = clamp(baseLum + hsv.s * (hueGain - 0.45) * 140, 0, 255);
+            const tMix = numParam(p, 'tintAmount', 0) / 100;
+            if (tMix > 0.01) {
+              const tCol = hexToRgb(strParam(p, 'tintColor', '#d4c5a9'));
+              r = lerp(bw, (bw / 255) * tCol.r * 1.15, tMix);
+              g = lerp(bw, (bw / 255) * tCol.g * 1.15, tMix);
+              b = lerp(bw, (bw / 255) * tCol.b * 1.15, tMix);
+            } else {
+              r = bw; g = bw; b = bw;
+            }
             break;
           }
           case 'highlights': {
@@ -1648,29 +2398,40 @@ export function applyEffectsToCanvas(
             break;
           }
           case 'color-balance': {
-            r += numParam(p, 'red', 12) * 1.2;
-            g += numParam(p, 'green', 0) * 1.2;
-            b += numParam(p, 'blue', -12) * 1.2;
+            const lum = (r * 0.3 + g * 0.59 + b * 0.11) / 255;
+            const shW = Math.pow(1 - lum, 2);
+            const midW = 4 * lum * (1 - lum);
+            const hiW = lum * lum;
+            const sR = numParam(p, 'shadowRed', numParam(p, 'red', 0));
+            const sG = numParam(p, 'shadowGreen', numParam(p, 'green', 0));
+            const sB = numParam(p, 'shadowBlue', numParam(p, 'blue', 0));
+            const mR = numParam(p, 'midtoneRed', numParam(p, 'red', 10));
+            const mG = numParam(p, 'midtoneGreen', numParam(p, 'green', 0));
+            const mB = numParam(p, 'midtoneBlue', numParam(p, 'blue', -8));
+            const hR = numParam(p, 'highlightRed', numParam(p, 'red', 8));
+            const hG = numParam(p, 'highlightGreen', numParam(p, 'green', 4));
+            const hB = numParam(p, 'highlightBlue', numParam(p, 'blue', -10));
+            r += (sR * shW + mR * midW + hR * hiW) * 1.2;
+            g += (sG * shW + mG * midW + hG * hiW) * 1.2;
+            b += (sB * shW + mB * midW + hB * hiW) * 1.2;
             break;
           }
           case 'levels': {
             const blk = numParam(p, 'blackIn', 10);
             const wht = Math.max(blk + 1, numParam(p, 'whiteIn', 240));
             const gam = 1 / Math.max(0.1, numParam(p, 'gamma', 1.0));
-            const map = (v: number) => 255 * Math.pow(clamp((v - blk) / (wht - blk), 0, 1), gam);
+            const outB = numParam(p, 'outputBlack', 0);
+            const outW = Math.max(outB + 1, numParam(p, 'outputWhite', 255));
+            const map = (v: number) => outB + (outW - outB) * Math.pow(clamp((v - blk) / (wht - blk), 0, 1), gam);
             r = map(r); g = map(g); b = map(b);
             break;
           }
           case 'curves': {
-            const sh = numParam(p, 'shadows', -12) * 1.1;
-            const md = numParam(p, 'midtones', 8) * 1.1;
-            const hi = numParam(p, 'highlights', 14) * 1.1;
-            const curve = (v: number) => {
-              const t = v / 255;
-              const delta = (1 - t) * (1 - t) * sh + 2 * (1 - t) * t * md + t * t * hi;
-              return v + delta;
-            };
-            r = curve(r); g = curve(g); b = curve(b);
+            if (curvesRgbLut && curvesRedLut && curvesGreenLut && curvesBlueLut) {
+              r = curvesRgbLut[curvesRedLut[clamp(Math.round(r), 0, 255)]];
+              g = curvesRgbLut[curvesGreenLut[clamp(Math.round(g), 0, 255)]];
+              b = curvesRgbLut[curvesBlueLut[clamp(Math.round(b), 0, 255)]];
+            }
             break;
           }
           case 'channel-mixer': {
@@ -1697,15 +2458,40 @@ export function applyEffectsToCanvas(
             break;
           }
           case 'selective-color': {
-            const keepC = hexToRgb(strParam(p, 'keepColor', '#ef4444'));
+            const target = strParam(p, 'targetColor', 'isolate');
             const tol = numParam(p, 'tolerance', 42);
             const h1 = rgbToHsv(r, g, b);
-            const h2 = rgbToHsv(keepC.r, keepC.g, keepC.b);
-            let dh = Math.abs(h1.h - h2.h);
-            if (dh > 180) dh = 360 - dh;
-            if (dh > tol || h1.s < 0.15) {
-              const lum = r * 0.3 + g * 0.59 + b * 0.11;
-              r = lum; g = lum; b = lum;
+            if (target === 'isolate') {
+              const keepC = hexToRgb(strParam(p, 'keepColor', '#ef4444'));
+              const h2 = rgbToHsv(keepC.r, keepC.g, keepC.b);
+              let dh = Math.abs(h1.h - h2.h);
+              if (dh > 180) dh = 360 - dh;
+              if (dh > tol || h1.s < 0.15) {
+                const lum = r * 0.3 + g * 0.59 + b * 0.11;
+                r = lum; g = lum; b = lum;
+              }
+            } else {
+              const targetAngles: Record<string, number> = {
+                reds: 0,
+                yellows: 60,
+                greens: 120,
+                cyans: 180,
+                blues: 240,
+                magentas: 300,
+              };
+              const targetH = targetAngles[target] ?? 0;
+              let dh = Math.abs(h1.h - targetH);
+              if (dh > 180) dh = 360 - dh;
+              if (dh < tol && h1.s > 0.1) {
+                const wgt = (1 - dh / tol) * h1.s;
+                const cAdj = numParam(p, 'cyan', 0) * 1.4;
+                const mAdj = numParam(p, 'magenta', 0) * 1.4;
+                const yAdj = numParam(p, 'yellow', 0) * 1.4;
+                const kAdj = numParam(p, 'black', 0) * 1.2;
+                r -= (cAdj + kAdj) * wgt;
+                g -= (mAdj + kAdj) * wgt;
+                b -= (yAdj + kAdj) * wgt;
+              }
             }
             break;
           }
@@ -1852,6 +2638,25 @@ export function applyEffectsToCanvas(
             b = lerp(b, sb, sep) + n;
             break;
           }
+          case 'sepia': {
+            const mix = numParam(p, 'intensity', 85) / 100;
+            const warmth = numParam(p, 'warmth', 20);
+            const con = numParam(p, 'contrast', 10) / 100;
+            let sr = r * 0.393 + g * 0.769 + b * 0.189 + warmth * 0.45;
+            let sg = r * 0.349 + g * 0.686 + b * 0.168 + warmth * 0.15;
+            let sb = r * 0.272 + g * 0.534 + b * 0.131 - warmth * 0.35;
+            if (Math.abs(con) > 0.01) {
+              const f = 1 + con;
+              sr = (sr - 128) * f + 128;
+              sg = (sg - 128) * f + 128;
+              sb = (sb - 128) * f + 128;
+            }
+            r = lerp(r, sr, mix);
+            g = lerp(g, sg, mix);
+            b = lerp(b, sb, mix);
+            break;
+          }
+          case 'noise':
           case 'film-grain':
           case 'gaussian-noise':
           case 'digital-noise-glitch':
@@ -1860,16 +2665,16 @@ export function applyEffectsToCanvas(
           case '8mm-film':
           case '16mm-film':
           case '35mm-film': {
-            const amt = numParam(p, 'amount', numParam(p, 'grain', 28)) * 0.95;
-            const mono = id === 'digital-noise-glitch' ? false : boolParam(p, 'monochrome', true);
-            if (mono) {
-              const n = (gRng() - 0.5) * amt * 1.8;
-              r += n; g += n; b += n;
-            } else {
-              r += (gRng() - 0.5) * amt * 2;
-              g += (gRng() - 0.5) * amt * 2;
-              b += (gRng() - 0.5) * amt * 2;
-            }
+            const amt = numParam(p, id === 'noise' ? 'noiseAmount' : 'amount', numParam(p, 'grain', 28)) * 0.95;
+            const soft = id === 'film-grain' ? 1 - numParam(p, 'softness', 35) / 220 : 1;
+            const colorAmt = id === 'noise' ? numParam(p, 'colorNoise', 35) / 100 : id === 'digital-noise-glitch' ? 1 : boolParam(p, 'monochrome', true) ? 0 : 1;
+            const monoN = (gRng() - 0.5) * amt * 1.8 * soft;
+            const crN = (gRng() - 0.5) * amt * 2 * soft;
+            const cgN = (gRng() - 0.5) * amt * 2 * soft;
+            const cbN = (gRng() - 0.5) * amt * 2 * soft;
+            r += lerp(monoN, crN, colorAmt);
+            g += lerp(monoN, cgN, colorAmt);
+            b += lerp(monoN, cbN, colorAmt);
             break;
           }
           case 'paper-texture': {
@@ -1881,10 +2686,11 @@ export function applyEffectsToCanvas(
           }
           case 'posterize': {
             const lv = Math.max(2, Math.round(numParam(p, 'levels', 5)));
+            const smooth = numParam(p, 'smoothness', 0) / 100;
             const st = 255 / (lv - 1);
-            r = Math.round(r / st) * st;
-            g = Math.round(g / st) * st;
-            b = Math.round(b / st) * st;
+            r = lerp(Math.round(r / st) * st, r, smooth * 0.6);
+            g = lerp(Math.round(g / st) * st, g, smooth * 0.6);
+            b = lerp(Math.round(b / st) * st, b, smooth * 0.6);
             break;
           }
           case 'dither': {
@@ -1922,23 +2728,43 @@ export function applyEffectsToCanvas(
           }
           case 'threshold': {
             const cut = numParam(p, 'cutoff', 128);
+            const sm = numParam(p, 'smoothness', 0);
             const lum = r * 0.3 + g * 0.59 + b * 0.11;
-            const v = lum >= cut ? 255 : 0;
+            const v = sm > 0.5 ? clamp(((lum - (cut - sm)) / Math.max(1, sm * 2)) * 255, 0, 255) : lum >= cut ? 255 : 0;
             r = v; g = v; b = v;
             break;
           }
           case 'invert': {
             const mix = numParam(p, 'mix', 100) / 100;
-            r = lerp(r, 255 - r, mix);
-            g = lerp(g, 255 - g, mix);
-            b = lerp(b, 255 - b, mix);
+            const ch = strParam(p, 'channels', 'all');
+            if (ch === 'red') {
+              r = lerp(r, 255 - r, mix);
+            } else if (ch === 'green') {
+              g = lerp(g, 255 - g, mix);
+            } else if (ch === 'blue') {
+              b = lerp(b, 255 - b, mix);
+            } else if (ch === 'luminance') {
+              const lum = r * 0.3 + g * 0.59 + b * 0.11;
+              const diff = (255 - lum) - lum;
+              r = lerp(r, r + diff, mix);
+              g = lerp(g, g + diff, mix);
+              b = lerp(b, b + diff, mix);
+            } else {
+              r = lerp(r, 255 - r, mix);
+              g = lerp(g, 255 - g, mix);
+              b = lerp(b, 255 - b, mix);
+            }
             break;
           }
           case 'solarize': {
             const cut = numParam(p, 'threshold', 128);
-            if (r > cut) r = 255 - r;
-            if (g > cut) g = 255 - g;
-            if (b > cut) b = 255 - b;
+            const blend = numParam(p, 'blend', 100) / 100;
+            const sr = r > cut ? 255 - r : r;
+            const sg = g > cut ? 255 - g : g;
+            const sb = b > cut ? 255 - b : b;
+            r = lerp(r, sr, blend);
+            g = lerp(g, sg, blend);
+            b = lerp(b, sb, blend);
             break;
           }
           case 'silhouette': {

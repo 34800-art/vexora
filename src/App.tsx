@@ -10,6 +10,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeatureStatusModal } from './components/FeatureStatusModal';
 import { HomeScreen } from './components/HomeScreen';
 import { NewProjectModal } from './components/NewProjectModal';
+import { PremiumModal } from './components/PremiumModal';
 import { SettingsView } from './components/SettingsView';
 import { TemplatesHubView } from './components/TemplatesHubView';
 import { TutorialOverlay } from './components/TutorialOverlay';
@@ -56,6 +57,7 @@ const VexoraShell: React.FC = () => {
       <TutorialOverlay />
       <NewProjectModal open={newProjectOpen} onClose={() => setNewProjectOpen(false)} />
       <FeatureStatusModal open={statusOpen} onClose={() => setStatusOpen(false)} />
+      <PremiumModal />
       <ConfirmDialog dialog={confirmDialog} onClose={closeConfirm} />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </>

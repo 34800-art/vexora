@@ -80,6 +80,8 @@ export const KEYFRAME_PROP_LABELS: Record<string, string> = {
   'transform.scaleY': 'Scale Y',
   'transform.rotation': 'Rotation',
   'transform.opacity': 'Opacity',
+  'transform.anchorX': 'Anchor Point X',
+  'transform.anchorY': 'Anchor Point Y',
   'transform.skewX': 'Skew X',
   'transform.skewY': 'Skew Y',
   'transform.cropLeft': 'Crop Left',
@@ -152,6 +154,21 @@ export function solveCubicBezier(t: number, p1x: number, p1y: number, p2x: numbe
   return sampleCurveY(u);
 }
 
+export function defaultBezierForEasing(easing: EasingType): BezierControlPoints {
+  switch (easing) {
+    case 'linear':
+      return { x1: 0, y1: 0, x2: 1, y2: 1 };
+    case 'ease-in':
+      return { x1: 0.42, y1: 0, x2: 1, y2: 1 };
+    case 'ease-out':
+      return { x1: 0, y1: 0, x2: 0.58, y2: 1 };
+    case 'ease-in-out':
+    case 'bezier':
+    default:
+      return { x1: 0.42, y1: 0, x2: 0.58, y2: 1 };
+  }
+}
+
 export function applyEasing(t: number, easing: EasingType, bezier?: BezierControlPoints): number {
   const x = clamp(t, 0, 1);
   switch (easing) {
@@ -180,7 +197,17 @@ export function evaluateKeyframes(
   fallbackValue: number
 ): number {
   if (!keyframes || keyframes.length === 0) return fallbackValue;
-  const sorted = [...keyframes].sort((a, b) => a.time - b.time);
+  if (keyframes.length === 1) return keyframes[0].value;
+
+  let isSorted = true;
+  for (let i = 1; i < keyframes.length; i++) {
+    if (keyframes[i].time < keyframes[i - 1].time) {
+      isSorted = false;
+      break;
+    }
+  }
+  const sorted = isSorted ? keyframes : [...keyframes].sort((a, b) => a.time - b.time);
+
   if (localTime <= sorted[0].time) return sorted[0].value;
   if (localTime >= sorted[sorted.length - 1].time) return sorted[sorted.length - 1].value;
 

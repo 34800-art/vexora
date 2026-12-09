@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, Layers, Plus, Search, Sparkles, Star, X } from 'lucide-react';
+import { Crown, Eye, Layers, Lock, Plus, Search, Sparkles, Star, X } from 'lucide-react';
 import { EFFECT_CATALOG, EFFECT_CATEGORIES } from '../effects/effectRegistry';
 import { getEffectThumbnailUrl, renderEffectPreviewCanvas } from '../effects/thumbnailGenerator';
 import { useVexora } from '../state/useVexoraStore';
@@ -136,6 +136,7 @@ export const EffectsBrowser: React.FC<{
     addEffectLayer,
     openEditorRightTab,
     notify,
+    premiumStatus,
   } = useVexora();
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<string>('All Effects');
@@ -294,15 +295,36 @@ export const EffectsBrowser: React.FC<{
         ) : (
           filtered.map((def, idx) => {
             const isFav = settings.favorites.includes(def.id);
+            const isLocked = Boolean(def.isPremium && !premiumStatus.unlocked);
             return (
               <div
                 key={def.id}
-                draggable={!onApplyEffect}
-                onDragStart={(e) => e.dataTransfer.setData('application/vexora-effect', def.id)}
+                draggable={!onApplyEffect && !isLocked}
+                onDragStart={(e) => {
+                  if (isLocked) {
+                    e.preventDefault();
+                    return;
+                  }
+                  e.dataTransfer.setData('application/vexora-effect', def.id);
+                }}
                 data-tutorial-target={idx === 0 ? 'effect-card-first' : undefined}
                 className="flex flex-col rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface)] p-2.5 hover:border-violet-500/50 transition-colors"
               >
-                <AnimatedEffectThumbnail def={def} />
+                <div className="relative">
+                  <AnimatedEffectThumbnail def={def} />
+                  {def.isPremium && (
+                    <span
+                      className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold inline-flex items-center gap-0.5 shadow ${
+                        isLocked
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-emerald-600/90 text-white'
+                      }`}
+                    >
+                      {isLocked ? <Lock className="w-2.5 h-2.5" /> : <Crown className="w-2.5 h-2.5" />}
+                      <span>PRO</span>
+                    </span>
+                  )}
+                </div>
                 <div className="mt-2 flex items-start justify-between gap-1.5">
                   <div className="min-w-0">
                     <div className="text-xs font-bold text-[var(--vx-text)] truncate">{def.name}</div>

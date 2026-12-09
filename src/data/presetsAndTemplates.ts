@@ -28,6 +28,7 @@ export const BUILTIN_PRESETS: EffectPreset[] = [
     ],
     createdAt: 1700000000000,
     isBuiltIn: true,
+    isPremium: true,
   },
   {
     id: 'preset-viral-rgb-shake',
@@ -41,6 +42,7 @@ export const BUILTIN_PRESETS: EffectPreset[] = [
     ],
     createdAt: 1700000000001,
     isBuiltIn: true,
+    isPremium: true,
   },
   {
     id: 'preset-vhs-98',
@@ -53,6 +55,7 @@ export const BUILTIN_PRESETS: EffectPreset[] = [
     ],
     createdAt: 1700000000002,
     isBuiltIn: true,
+    isPremium: true,
   },
   {
     id: 'preset-anime-glow',
@@ -66,6 +69,7 @@ export const BUILTIN_PRESETS: EffectPreset[] = [
     ],
     createdAt: 1700000000003,
     isBuiltIn: true,
+    isPremium: true,
   },
   {
     id: 'preset-cyber-glitch',
@@ -79,6 +83,7 @@ export const BUILTIN_PRESETS: EffectPreset[] = [
     ],
     createdAt: 1700000000004,
     isBuiltIn: true,
+    isPremium: true,
   },
   {
     id: 'preset-music-video',
@@ -92,6 +97,7 @@ export const BUILTIN_PRESETS: EffectPreset[] = [
     ],
     createdAt: 1700000000005,
     isBuiltIn: true,
+    isPremium: true,
   },
   {
     id: 'preset-capcut-velocity',
@@ -105,6 +111,7 @@ export const BUILTIN_PRESETS: EffectPreset[] = [
     ],
     createdAt: 1700000000006,
     isBuiltIn: true,
+    isPremium: true,
   },
   {
     id: 'preset-am-3d-card',
@@ -117,6 +124,7 @@ export const BUILTIN_PRESETS: EffectPreset[] = [
     ],
     createdAt: 1700000000007,
     isBuiltIn: true,
+    isPremium: true,
   },
 ];
 

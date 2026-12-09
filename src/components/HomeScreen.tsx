@@ -3,6 +3,7 @@ import {
   BookOpen,
   Compass,
   Copy,
+  Crown,
   Edit3,
   Film,
   FolderOpen,
@@ -51,6 +52,9 @@ export const HomeScreen: React.FC<{
     notify,
     deviceFormFactor,
     createNewProject,
+    premiumStatus,
+    openPremiumModal,
+    ensurePremiumAccess,
   } = useVexora();
 
   const [section, setSection] = useState<HomeSection>('projects');
@@ -91,6 +95,7 @@ export const HomeScreen: React.FC<{
   };
 
   const handleTryEffectFromHome = async (def: EffectDefinition) => {
+    if (def.isPremium && !ensurePremiumAccess(`Effect: ${def.name}`)) return;
     const prj = await createNewProject({ name: `${def.name} Showcase` });
     const vidTrack = prj.tracks.find((t) => t.type === 'video') || prj.tracks[0];
     const sampleClip = createDefaultClip({
@@ -210,6 +215,19 @@ export const HomeScreen: React.FC<{
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
+            onClick={() => openPremiumModal()}
+            data-testid="home-premium-button"
+            className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+              premiumStatus.unlocked
+                ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                : 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 hover:opacity-95 shadow-lg shadow-amber-500/20'
+            }`}
+          >
+            <Crown className="w-3.5 h-3.5" />
+            <span>{premiumStatus.unlocked ? 'PREMIUM ACTIVE' : 'VEXORA PREMIUM'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => openSettings('home')}
             data-testid="home-settings-button"
             className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface-2)] text-[var(--vx-text)] hover:border-violet-500 hover:bg-[var(--vx-surface-3)] cursor-pointer transition-colors"
@@ -297,6 +315,18 @@ export const HomeScreen: React.FC<{
               >
                 <Upload className="w-4 h-4 text-blue-400" />
                 <span>Import Media</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openPremiumModal()}
+                className={`min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-extrabold inline-flex items-center gap-2 transition-all ${
+                  premiumStatus.unlocked
+                    ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border border-amber-400/50 bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-300 hover:from-amber-500/30 hover:to-orange-500/30'
+                }`}
+              >
+                <Crown className="w-4 h-4 text-amber-400" />
+                <span>{premiumStatus.unlocked ? 'VEXORA PREMIUM UNLOCKED' : 'VEXORA PREMIUM · $3'}</span>
               </button>
             </div>
           </div>

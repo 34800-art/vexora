@@ -245,7 +245,7 @@ export interface AudioSettings {
   noiseReduction: number; // 0..1
 }
 
-export type EffectParamType = 'number' | 'boolean' | 'color' | 'select';
+export type EffectParamType = 'number' | 'boolean' | 'color' | 'select' | 'curves' | 'liquify-pad' | 'corner-pin-pad';
 
 export interface EffectParameterSchema {
   key: string;
@@ -304,6 +304,7 @@ export interface EffectDefinition {
   category: EffectCategory;
   styleTags: EffectStyleTag[];
   animatedPreview?: boolean;
+  isPremium?: boolean;
   params: EffectParameterSchema[];
 }
 
@@ -374,6 +375,7 @@ export interface FilterDefinition {
   highlightTint?: [number, number, number];
   sepia?: number;
   defaultIntensity?: number;
+  isPremium?: boolean;
 }
 
 export interface FilterInstance {
@@ -417,6 +419,7 @@ export interface TransitionDefinition {
   category: TransitionCategory;
   defaultDuration: number;
   supportsDirection: boolean;
+  isPremium?: boolean;
 }
 
 export interface TransitionInstance {
@@ -617,6 +620,7 @@ export interface EffectPreset {
   effects: Omit<EffectInstance, 'id'>[];
   createdAt: number;
   isBuiltIn?: boolean;
+  isPremium?: boolean;
 }
 
 export interface ShortcutMap {

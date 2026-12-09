@@ -132,6 +132,338 @@ const SliderRow: React.FC<SliderRowProps> = ({
   </div>
 );
 
+type CurvePoint = [number, number];
+
+const DEFAULT_CURVES_MAP: Record<string, CurvePoint[]> = {
+  rgb: [[0, 0], [0.25, 0.21], [0.75, 0.81], [1, 1]],
+  red: [[0, 0], [0.5, 0.5], [1, 1]],
+  green: [[0, 0], [0.5, 0.5], [1, 1]],
+  blue: [[0, 0], [0.5, 0.5], [1, 1]],
+};
+
+const CURVE_COLORS: Record<string, string> = {
+  rgb: '#a78bfa',
+  red: '#ef4444',
+  green: '#22c55e',
+  blue: '#38bdf8',
+};
+
+const CurvesSplineEditor: React.FC<{
+  channel: string;
+  curvePointsJson: string;
+  onChangeJson: (nextJson: string) => void;
+}> = ({ channel, curvePointsJson, onChangeJson }) => {
+  const svgRef = React.useRef<SVGSVGElement | null>(null);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+
+  const parsedMap = useMemo(() => {
+    try {
+      const obj = JSON.parse(curvePointsJson || '{}');
+      return {
+        rgb: Array.isArray(obj.rgb) && obj.rgb.length >= 2 ? obj.rgb : DEFAULT_CURVES_MAP.rgb,
+        red: Array.isArray(obj.red) && obj.red.length >= 2 ? obj.red : DEFAULT_CURVES_MAP.red,
+        green: Array.isArray(obj.green) && obj.green.length >= 2 ? obj.green : DEFAULT_CURVES_MAP.green,
+        blue: Array.isArray(obj.blue) && obj.blue.length >= 2 ? obj.blue : DEFAULT_CURVES_MAP.blue,
+      } as Record<string, CurvePoint[]>;
+    } catch {
+      return { ...DEFAULT_CURVES_MAP };
+    }
+  }, [curvePointsJson]);
+
+  const activeKey = channel in parsedMap ? channel : 'rgb';
+  const points = useMemo(
+    () => [...parsedMap[activeKey]].sort((a, b) => a[0] - b[0]),
+    [parsedMap, activeKey]
+  );
+
+  const commitPoints = (nextPts: CurvePoint[]) => {
+    const sorted = [...nextPts].sort((a, b) => a[0] - b[0]);
+    onChangeJson(JSON.stringify({ ...parsedMap, [activeKey]: sorted }));
+  };
+
+  const toNorm = (clientX: number, clientY: number): CurvePoint => {
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return [0.5, 0.5];
+    const nx = clamp((clientX - rect.left) / rect.width, 0, 1);
+    const ny = clamp(1 - (clientY - rect.top) / rect.height, 0, 1);
+    return [Number(nx.toFixed(3)), Number(ny.toFixed(3))];
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (dragIdx === null) return;
+    const [nx, ny] = toNorm(e.clientX, e.clientY);
+    const next = [...points];
+    const minX = dragIdx === 0 ? 0 : next[dragIdx - 1][0] + 0.02;
+    const maxX = dragIdx === next.length - 1 ? 1 : next[dragIdx + 1][0] - 0.02;
+    const clampedX = dragIdx === 0 ? 0 : dragIdx === next.length - 1 ? 1 : clamp(nx, minX, maxX);
+    next[dragIdx] = [Number(clampedX.toFixed(3)), ny];
+    commitPoints(next);
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (dragIdx !== null || e.button !== 0) return;
+    const [nx, ny] = toNorm(e.clientX, e.clientY);
+    if (points.some((pt) => Math.hypot(pt[0] - nx, pt[1] - ny) < 0.06)) return;
+    commitPoints([...points, [nx, ny]]);
+  };
+
+  const W = 180;
+  const H = 150;
+  const polyPoints = points.map(([x, y]) => `${(x * W).toFixed(1)},${((1 - y) * H).toFixed(1)}`).join(' ');
+
+  return (
+    <div className="p-2 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface)] space-y-2">
+      <div className="flex items-center justify-between text-[10px]">
+        <span className="font-semibold text-[var(--vx-text-muted)] uppercase">
+          {activeKey} Spline ({points.length} pts)
+        </span>
+        <button
+          type="button"
+          onClick={() => commitPoints([[0, 0], [0.5, 0.5], [1, 1]])}
+          className="text-violet-400 hover:underline font-semibold"
+        >
+          Reset Channel
+        </button>
+      </div>
+      <svg
+        ref={svgRef}
+        viewBox={`0 0 ${W} ${H}`}
+        onPointerDown={handleCanvasPointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={() => setDragIdx(null)}
+        onPointerLeave={() => setDragIdx(null)}
+        className="w-full h-36 rounded bg-[#09090f] border border-[var(--vx-border)] touch-none cursor-crosshair select-none"
+      >
+        {[0.25, 0.5, 0.75].map((g) => (
+          <g key={g}>
+            <line x1={g * W} y1={0} x2={g * W} y2={H} stroke="rgba(255,255,255,0.08)" strokeWidth={1} />
+            <line x1={0} y1={g * H} x2={W} y2={g * H} stroke="rgba(255,255,255,0.08)" strokeWidth={1} />
+          </g>
+        ))}
+        <line x1={0} y1={H} x2={W} y2={0} stroke="rgba(255,255,255,0.16)" strokeDasharray="3 3" strokeWidth={1} />
+        <polyline fill="none" stroke={CURVE_COLORS[activeKey]} strokeWidth={2.2} points={polyPoints} />
+        {points.map(([px, py], i) => (
+          <circle
+            key={i}
+            cx={px * W}
+            cy={(1 - py) * H}
+            r={5}
+            fill={CURVE_COLORS[activeKey]}
+            stroke="#ffffff"
+            strokeWidth={1.5}
+            className="cursor-grab active:cursor-grabbing"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setDragIdx(i);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              if (i > 0 && i < points.length - 1) {
+                commitPoints(points.filter((_, idx) => idx !== i));
+              }
+            }}
+          />
+        ))}
+      </svg>
+    </div>
+  );
+};
+
+interface LiquifyStrokeItem {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  size: number;
+  strength: number;
+  mode: 'push' | 'pull' | 'swirl';
+}
+
+const LiquifyBrushPad: React.FC<{
+  strokesJson: string;
+  brushSize: number;
+  strength: number;
+  mode: 'push' | 'pull' | 'swirl';
+  onChangeJson: (nextJson: string) => void;
+}> = ({ strokesJson, brushSize, strength, mode, onChangeJson }) => {
+  const padRef = React.useRef<SVGSVGElement | null>(null);
+  const lastPtRef = React.useRef<{ x: number; y: number } | null>(null);
+
+  const strokes = useMemo<LiquifyStrokeItem[]>(() => {
+    try {
+      const parsed = JSON.parse(strokesJson || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, [strokesJson]);
+
+  const toNorm = (clientX: number, clientY: number) => {
+    const rect = padRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return { x: 0.5, y: 0.5 };
+    return {
+      x: clamp((clientX - rect.left) / rect.width, 0, 1),
+      y: clamp((clientY - rect.top) / rect.height, 0, 1),
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!lastPtRef.current) return;
+    const pt = toNorm(e.clientX, e.clientY);
+    if (Math.hypot(pt.x - lastPtRef.current.x, pt.y - lastPtRef.current.y) < 0.03) return;
+    const nextStroke: LiquifyStrokeItem = {
+      x1: Number(lastPtRef.current.x.toFixed(3)),
+      y1: Number(lastPtRef.current.y.toFixed(3)),
+      x2: Number(pt.x.toFixed(3)),
+      y2: Number(pt.y.toFixed(3)),
+      size: clamp((brushSize || 28) / 100, 0.05, 0.8),
+      strength: clamp((strength || 55) / 100, 0.05, 1),
+      mode,
+    };
+    lastPtRef.current = pt;
+    onChangeJson(JSON.stringify([...strokes.slice(-39), nextStroke]));
+  };
+
+  return (
+    <div className="p-2 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface)] space-y-1.5">
+      <div className="flex items-center justify-between text-[10px]">
+        <span className="font-semibold text-[var(--vx-text-muted)]">
+          Drag to warp ({strokes.length} strokes)
+        </span>
+        <div className="flex items-center gap-2">
+          {strokes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onChangeJson(JSON.stringify(strokes.slice(0, -1)))}
+              className="text-sky-400 hover:underline font-semibold"
+            >
+              Undo
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onChangeJson('[]')}
+            className="text-rose-400 hover:underline font-semibold"
+          >
+            Reset Strokes
+          </button>
+        </div>
+      </div>
+      <svg
+        ref={padRef}
+        viewBox="0 0 180 100"
+        onPointerDown={(e) => {
+          lastPtRef.current = toNorm(e.clientX, e.clientY);
+        }}
+        onPointerMove={handlePointerMove}
+        onPointerUp={() => {
+          lastPtRef.current = null;
+        }}
+        onPointerLeave={() => {
+          lastPtRef.current = null;
+        }}
+        className="w-full h-24 rounded bg-[#09090f] border border-[var(--vx-border)] touch-none cursor-crosshair select-none"
+      >
+        <rect x={18} y={12} width={144} height={76} fill="none" stroke="rgba(255,255,255,0.1)" strokeDasharray="3 3" />
+        {strokes.map((s, idx) => (
+          <g key={idx}>
+            <line
+              x1={s.x1 * 180}
+              y1={s.y1 * 100}
+              x2={s.x2 * 180}
+              y2={s.y2 * 100}
+              stroke={s.mode === 'swirl' ? '#38bdf8' : s.mode === 'pull' ? '#f472b6' : '#a78bfa'}
+              strokeWidth={2}
+              strokeLinecap="round"
+            />
+            <circle cx={s.x2 * 180} cy={s.y2 * 100} r={2.5} fill="#ffffff" />
+          </g>
+        ))}
+      </svg>
+    </div>
+  );
+};
+
+const CornerPinPad: React.FC<{
+  params: Record<string, number | boolean | string>;
+  onUpdateCorner: (keyX: string, xVal: number, keyY: string, yVal: number) => void;
+  onResetQuad: () => void;
+}> = ({ params, onUpdateCorner, onResetQuad }) => {
+  const svgRef = React.useRef<SVGSVGElement | null>(null);
+  const [dragging, setDragging] = useState<'tl' | 'tr' | 'br' | 'bl' | null>(null);
+
+  const tl = { x: Number(params.topLeftX ?? 6), y: Number(params.topLeftY ?? 8) };
+  const tr = { x: Number(params.topRightX ?? 94), y: Number(params.topRightY ?? 8) };
+  const br = { x: Number(params.bottomRightX ?? 100), y: Number(params.bottomRightY ?? 100) };
+  const bl = { x: Number(params.bottomLeftX ?? 0), y: Number(params.bottomLeftY ?? 100) };
+
+  const W = 180;
+  const H = 108;
+  const pad = 16;
+  const innerW = W - pad * 2;
+  const innerH = H - pad * 2;
+  const toSvg = (pt: { x: number; y: number }) => ({
+    x: pad + (pt.x / 100) * innerW,
+    y: pad + (pt.y / 100) * innerH,
+  });
+
+  const handleMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!dragging || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const sx = ((e.clientX - rect.left) / rect.width) * W;
+    const sy = ((e.clientY - rect.top) / rect.height) * H;
+    const pctX = Number(clamp(((sx - pad) / innerW) * 100, -30, 130).toFixed(1));
+    const pctY = Number(clamp(((sy - pad) / innerH) * 100, -30, 130).toFixed(1));
+    if (dragging === 'tl') onUpdateCorner('topLeftX', pctX, 'topLeftY', pctY);
+    if (dragging === 'tr') onUpdateCorner('topRightX', pctX, 'topRightY', pctY);
+    if (dragging === 'br') onUpdateCorner('bottomRightX', pctX, 'bottomRightY', pctY);
+    if (dragging === 'bl') onUpdateCorner('bottomLeftX', pctX, 'bottomLeftY', pctY);
+  };
+
+  const ptsSvg = [toSvg(tl), toSvg(tr), toSvg(br), toSvg(bl)];
+  const polyStr = ptsSvg.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const corners: { id: 'tl' | 'tr' | 'br' | 'bl'; label: string; pt: { x: number; y: number } }[] = [
+    { id: 'tl', label: 'TL', pt: ptsSvg[0] },
+    { id: 'tr', label: 'TR', pt: ptsSvg[1] },
+    { id: 'br', label: 'BR', pt: ptsSvg[2] },
+    { id: 'bl', label: 'BL', pt: ptsSvg[3] },
+  ];
+
+  return (
+    <div className="p-2 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface)] space-y-1.5">
+      <div className="flex items-center justify-between text-[10px]">
+        <span className="font-semibold text-[var(--vx-text-muted)]">Drag 4 Corner Pins</span>
+        <button type="button" onClick={onResetQuad} className="text-violet-400 hover:underline font-semibold">
+          Reset Quad
+        </button>
+      </div>
+      <svg
+        ref={svgRef}
+        viewBox={`0 0 ${W} ${H}`}
+        onPointerMove={handleMove}
+        onPointerUp={() => setDragging(null)}
+        onPointerLeave={() => setDragging(null)}
+        className="w-full h-28 rounded bg-[#09090f] border border-[var(--vx-border)] touch-none select-none"
+      >
+        <rect x={pad} y={pad} width={innerW} height={innerH} fill="none" stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" />
+        <polygon points={polyStr} fill="rgba(139,92,246,0.18)" stroke="#a78bfa" strokeWidth={1.6} />
+        {corners.map((c) => (
+          <g
+            key={c.id}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setDragging(c.id);
+            }}
+            className="cursor-grab active:cursor-grabbing"
+          >
+            <circle cx={c.pt.x} cy={c.pt.y} r={6} fill="#8b5cf6" stroke="#ffffff" strokeWidth={1.5} />
+          </g>
+        ))}
+      </svg>
+    </div>
+  );
+};
+
 export const RightInspectorPanel: React.FC<{
   touchFriendly?: boolean;
   onStartPickTracking?: () => void;
@@ -234,7 +566,7 @@ export const RightInspectorPanel: React.FC<{
     min: number,
     max: number,
     onChange: (v: number) => void,
-    opts?: { step?: number; unit?: string; tooltip?: string; kfKey?: string; kfTutorialTarget?: string }
+    opts?: { step?: number; unit?: string; tooltip?: string; kfKey?: string; kfValue?: number; kfTutorialTarget?: string }
   ) => (
     <SliderRow
       label={label}
@@ -249,7 +581,7 @@ export const RightInspectorPanel: React.FC<{
       kfActive={opts?.kfKey ? Boolean(hasKeyframeNear(opts.kfKey)) : undefined}
       kfAny={opts?.kfKey ? (clip.keyframes[opts.kfKey]?.length || 0) > 0 : undefined}
       kfTutorialTarget={opts?.kfTutorialTarget}
-      onToggleKf={opts?.kfKey ? () => toggleKeyframe(opts.kfKey!, value) : undefined}
+      onToggleKf={opts?.kfKey ? () => toggleKeyframe(opts.kfKey!, opts.kfValue ?? value) : undefined}
       onChange={onChange}
     />
   );
@@ -597,13 +929,13 @@ export const RightInspectorPanel: React.FC<{
                   },
                 })
               ),
-              { unit: '%', kfKey: 'transform.scaleX', tooltip: 'Horizontal or proportional layer scaling.' }
+              { unit: '%', kfKey: 'transform.scaleX', kfValue: clip.transform.scaleX, tooltip: 'Horizontal or proportional layer scaling.' }
             )}
 
             {!clip.transform.uniformScale &&
               renderSlider('Scale Y', clip.transform.scaleY * 100, 5, 400, (v) =>
                 setAnimatedClipProp(clip.id, 'transform.scaleY', v / 100, (c) => ({ ...c, transform: { ...c.transform, scaleY: v / 100 } })),
-                { unit: '%', kfKey: 'transform.scaleY', tooltip: 'Independent vertical scale.' }
+                { unit: '%', kfKey: 'transform.scaleY', kfValue: clip.transform.scaleY, tooltip: 'Independent vertical scale.' }
               )}
 
             {renderSlider('Rotation', clip.transform.rotation, -360, 360, (v) =>
@@ -614,7 +946,7 @@ export const RightInspectorPanel: React.FC<{
             <div data-tutorial-target="inspector-effect-opacity">
               {renderSlider('Opacity', clip.transform.opacity * 100, 0, 100, (v) =>
                 setAnimatedClipProp(clip.id, 'transform.opacity', v / 100, (c) => ({ ...c, transform: { ...c.transform, opacity: v / 100 } })),
-                { unit: '%', kfKey: 'transform.opacity', tooltip: 'Layer transparency from 0% hidden to 100% solid.' }
+                { unit: '%', kfKey: 'transform.opacity', kfValue: clip.transform.opacity, tooltip: 'Layer transparency from 0% hidden to 100% solid.' }
               )}
             </div>
 
@@ -708,12 +1040,12 @@ export const RightInspectorPanel: React.FC<{
                 <div className="text-xs font-bold">Anchor, Skew & Perspective Slant</div>
                 <div className="grid grid-cols-2 gap-3">
                   {renderSlider('Anchor X', (clip.transform.anchorX || 0) * 100, -50, 50, (v) =>
-                    updateClip(clip.id, (c) => ({ ...c, transform: { ...c.transform, anchorX: v / 100 } }), false),
-                    { unit: '%' }
+                    setAnimatedClipProp(clip.id, 'transform.anchorX', v / 100, (c) => ({ ...c, transform: { ...c.transform, anchorX: v / 100 } })),
+                    { unit: '%', kfKey: 'transform.anchorX', kfValue: clip.transform.anchorX || 0 }
                   )}
                   {renderSlider('Anchor Y', (clip.transform.anchorY || 0) * 100, -50, 50, (v) =>
-                    updateClip(clip.id, (c) => ({ ...c, transform: { ...c.transform, anchorY: v / 100 } }), false),
-                    { unit: '%' }
+                    setAnimatedClipProp(clip.id, 'transform.anchorY', v / 100, (c) => ({ ...c, transform: { ...c.transform, anchorY: v / 100 } })),
+                    { unit: '%', kfKey: 'transform.anchorY', kfValue: clip.transform.anchorY || 0 }
                   )}
                   {renderSlider('Skew X', clip.transform.skewX || 0, -60, 60, (v) =>
                     setAnimatedClipProp(clip.id, 'transform.skewX', v, (c) => ({ ...c, transform: { ...c.transform, skewX: v } })),
@@ -1065,9 +1397,86 @@ export const RightInspectorPanel: React.FC<{
                         <div className="space-y-2.5 pt-1 border-t border-[var(--vx-border)]">
                           {def.params.map((schema) => {
                             const curVal = eff.params[schema.key] ?? schema.defaultValue;
+                            if (schema.type === 'curves') {
+                              return (
+                                <div key={schema.key} className="space-y-1">
+                                  <div className="text-xs font-medium">{schema.label}</div>
+                                  <CurvesSplineEditor
+                                    channel={String(eff.params.channelMode || 'rgb')}
+                                    curvePointsJson={String(curVal)}
+                                    onChangeJson={(nextJson) => updateEffectParam(clip.id, eff.id, schema.key, nextJson)}
+                                  />
+                                  {schema.tooltip && (
+                                    <p className="text-[10px] text-[var(--vx-text-muted)] leading-tight">{schema.tooltip}</p>
+                                  )}
+                                </div>
+                              );
+                            }
+                            if (schema.type === 'liquify-pad') {
+                              const brushMode = String(eff.params.direction || 'push');
+                              return (
+                                <div key={schema.key} className="space-y-1">
+                                  <div className="text-xs font-medium">{schema.label}</div>
+                                  <LiquifyBrushPad
+                                    strokesJson={String(curVal)}
+                                    brushSize={Number(eff.params.brushSize ?? 28)}
+                                    strength={Number(eff.params.strength ?? 55)}
+                                    mode={brushMode === 'pull' || brushMode === 'swirl' ? brushMode : 'push'}
+                                    onChangeJson={(nextJson) => updateEffectParam(clip.id, eff.id, schema.key, nextJson)}
+                                  />
+                                  {schema.tooltip && (
+                                    <p className="text-[10px] text-[var(--vx-text-muted)] leading-tight">{schema.tooltip}</p>
+                                  )}
+                                </div>
+                              );
+                            }
+                            if (schema.type === 'corner-pin-pad') {
+                              return (
+                                <div key={schema.key} className="space-y-1">
+                                  <div className="text-xs font-medium">{schema.label}</div>
+                                  <CornerPinPad
+                                    params={eff.params}
+                                    onUpdateCorner={(kx, vx, ky, vy) => {
+                                      updateClip(clip.id, (c) => ({
+                                        ...c,
+                                        effects: c.effects.map((e) =>
+                                          e.id === eff.id ? { ...e, params: { ...e.params, [kx]: vx, [ky]: vy } } : e
+                                        ),
+                                      }), false);
+                                    }}
+                                    onResetQuad={() => {
+                                      updateClip(clip.id, (c) => ({
+                                        ...c,
+                                        effects: c.effects.map((e) =>
+                                          e.id === eff.id
+                                            ? {
+                                                ...e,
+                                                params: {
+                                                  ...e.params,
+                                                  topLeftX: 0,
+                                                  topLeftY: 0,
+                                                  topRightX: 100,
+                                                  topRightY: 0,
+                                                  bottomRightX: 100,
+                                                  bottomRightY: 100,
+                                                  bottomLeftX: 0,
+                                                  bottomLeftY: 100,
+                                                },
+                                              }
+                                            : e
+                                        ),
+                                      }));
+                                    }}
+                                  />
+                                  {schema.tooltip && (
+                                    <p className="text-[10px] text-[var(--vx-text-muted)] leading-tight">{schema.tooltip}</p>
+                                  )}
+                                </div>
+                              );
+                            }
                             if (schema.type === 'number') {
                               return (
-                                <div key={schema.key}>
+                                <div key={schema.key} className="space-y-0.5">
                                   {renderSlider(
                                     schema.label,
                                     Number(curVal),
@@ -1081,32 +1490,45 @@ export const RightInspectorPanel: React.FC<{
                                       kfKey: schema.keyframable ? `effect.${eff.id}.${schema.key}` : undefined,
                                     }
                                   )}
+                                  {schema.tooltip && (
+                                    <p className="text-[10px] text-[var(--vx-text-muted)] leading-tight">{schema.tooltip}</p>
+                                  )}
                                 </div>
                               );
                             }
                             if (schema.type === 'boolean') {
                               return (
-                                <label key={schema.key} title={schema.tooltip} className="flex items-center justify-between text-xs py-0.5">
-                                  <span>{schema.label}</span>
-                                  <input
-                                    type="checkbox"
-                                    checked={Boolean(curVal)}
-                                    onChange={(e) => updateEffectParam(clip.id, eff.id, schema.key, e.target.checked)}
-                                    className="w-4 h-4 accent-violet-600"
-                                  />
-                                </label>
+                                <div key={schema.key} className="space-y-0.5">
+                                  <label title={schema.tooltip} className="flex items-center justify-between text-xs py-0.5">
+                                    <span>{schema.label}</span>
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(curVal)}
+                                      onChange={(e) => updateEffectParam(clip.id, eff.id, schema.key, e.target.checked)}
+                                      className="w-4 h-4 accent-violet-600"
+                                    />
+                                  </label>
+                                  {schema.tooltip && (
+                                    <p className="text-[10px] text-[var(--vx-text-muted)] leading-tight">{schema.tooltip}</p>
+                                  )}
+                                </div>
                               );
                             }
                             if (schema.type === 'color') {
                               return (
-                                <div key={schema.key} title={schema.tooltip} className="flex items-center justify-between text-xs">
-                                  <span>{schema.label}</span>
-                                  <input
-                                    type="color"
-                                    value={String(curVal)}
-                                    onChange={(e) => updateEffectParam(clip.id, eff.id, schema.key, e.target.value)}
-                                    className="w-9 h-7 rounded border border-[var(--vx-border)] bg-transparent cursor-pointer"
-                                  />
+                                <div key={schema.key} className="space-y-0.5">
+                                  <div title={schema.tooltip} className="flex items-center justify-between text-xs">
+                                    <span>{schema.label}</span>
+                                    <input
+                                      type="color"
+                                      value={String(curVal)}
+                                      onChange={(e) => updateEffectParam(clip.id, eff.id, schema.key, e.target.value)}
+                                      className="w-9 h-7 rounded border border-[var(--vx-border)] bg-transparent cursor-pointer"
+                                    />
+                                  </div>
+                                  {schema.tooltip && (
+                                    <p className="text-[10px] text-[var(--vx-text-muted)] leading-tight">{schema.tooltip}</p>
+                                  )}
                                 </div>
                               );
                             }
@@ -1123,6 +1545,9 @@ export const RightInspectorPanel: React.FC<{
                                       <option key={opt.value} value={opt.value}>{opt.label}</option>
                                     ))}
                                   </select>
+                                  {schema.tooltip && (
+                                    <p className="text-[10px] text-[var(--vx-text-muted)] leading-tight">{schema.tooltip}</p>
+                                  )}
                                 </div>
                               );
                             }

@@ -683,6 +683,8 @@ function getEffectiveTransform(clip: Clip, allClips: Clip[], timelineTime: numbe
   let rot = getAnimatedNumber(clip.keyframes, 'transform.rotation', localTime, clip.transform.rotation);
   const skewX = getAnimatedNumber(clip.keyframes, 'transform.skewX', localTime, clip.transform.skewX || 0) + (clip.transform.perspectiveSkewX || 0) * 0.6;
   const skewY = getAnimatedNumber(clip.keyframes, 'transform.skewY', localTime, clip.transform.skewY || 0) + (clip.transform.perspectiveSkewY || 0) * 0.6;
+  const anchorX = getAnimatedNumber(clip.keyframes, 'transform.anchorX', localTime, clip.transform.anchorX || 0);
+  const anchorY = getAnimatedNumber(clip.keyframes, 'transform.anchorY', localTime, clip.transform.anchorY || 0);
   const opacity = clamp(getAnimatedNumber(clip.keyframes, 'transform.opacity', localTime, clip.transform.opacity), 0, 1);
 
   if (clip.motionTrack?.appliedToPosition && clip.motionTrack.samples.length > 0) {
@@ -718,7 +720,7 @@ function getEffectiveTransform(clip: Clip, allClips: Clip[], timelineTime: numbe
     }
   }
 
-  return { x, y, sx, sy, rot, skewX, skewY, opacity };
+  return { x, y, sx, sy, rot, skewX, skewY, anchorX, anchorY, opacity };
 }
 
 async function renderSceneInternal(
@@ -828,14 +830,15 @@ async function renderSceneInternal(
         const revCfg = clip.transitionConfig.reversed
           ? {
               ...clip.transitionConfig,
-              direction:
+              direction: (
                 clip.transitionConfig.direction === 'left'
                   ? 'right'
                   : clip.transitionConfig.direction === 'right'
                     ? 'left'
                     : clip.transitionConfig.direction === 'up'
                       ? 'down'
-                      : 'up',
+                      : 'up'
+              ) as 'left' | 'right' | 'up' | 'down',
             }
           : clip.transitionConfig;
         applyClipTransition(ctx, snap, revCfg, localTime / Math.max(0.05, clip.duration), false, width, height);
@@ -941,8 +944,8 @@ async function renderSceneInternal(
           actx.shadowOffsetX = (clip.borderShadow?.shadowOffsetX || 0) * (width / 1920);
           actx.shadowOffsetY = (clip.borderShadow?.shadowOffsetY || 0) * (height / 1080);
         }
-        const ax = (clip.transform.anchorX || 0) * width;
-        const ay = (clip.transform.anchorY || 0) * height;
+        const ax = (tf.anchorX || 0) * width;
+        const ay = (tf.anchorY || 0) * height;
         actx.translate(
           width / 2 + tf.x + motionDelta.dx * (width / 1920) + dxExtra + ax,
           height / 2 + tf.y + motionDelta.dy * (height / 1080) + dyExtra + ay
@@ -957,7 +960,7 @@ async function renderSceneInternal(
         );
         actx.translate(-width / 2 - ax, -height / 2 - ay);
 
-        const flipDir = (dir: 'left' | 'right' | 'up' | 'down') =>
+        const flipDir = (dir: 'left' | 'right' | 'up' | 'down'): 'left' | 'right' | 'up' | 'down' =>
           dir === 'left' ? 'right' : dir === 'right' ? 'left' : dir === 'up' ? 'down' : 'up';
         const trIn = clip.transitionIn;
         const trOut = clip.transitionOut;
@@ -1032,8 +1035,8 @@ async function renderSceneInternal(
         ctx.fill();
         ctx.stroke();
         // Anchor crosshair
-        const ax = (clip.transform.anchorX || 0) * width;
-        const ay = (clip.transform.anchorY || 0) * height;
+        const ax = (tf.anchorX || 0) * width;
+        const ay = (tf.anchorY || 0) * height;
         ctx.strokeStyle = '#38bdf8';
         ctx.beginPath();
         ctx.arc(ax, ay, 5, 0, Math.PI * 2);

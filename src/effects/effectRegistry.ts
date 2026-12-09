@@ -54,6 +54,30 @@ const P = {
     tooltip,
     keyframable: false,
   }),
+  curves: (key: string, label: string, defaultValue: string, tooltip: string): EffectParameterSchema => ({
+    key,
+    label,
+    type: 'curves',
+    defaultValue,
+    tooltip,
+    keyframable: false,
+  }),
+  liquifyPad: (key: string, label: string, defaultValue: string, tooltip: string): EffectParameterSchema => ({
+    key,
+    label,
+    type: 'liquify-pad',
+    defaultValue,
+    tooltip,
+    keyframable: false,
+  }),
+  cornerPinPad: (key: string, label: string, defaultValue: string, tooltip: string): EffectParameterSchema => ({
+    key,
+    label,
+    type: 'corner-pin-pad',
+    defaultValue,
+    tooltip,
+    keyframable: false,
+  }),
 };
 
 const BLEND_OPTS = [
@@ -113,9 +137,10 @@ function def(
   description: string,
   params: EffectParameterSchema[],
   styleTags: EffectStyleTag[] = ['After Effects Style'],
-  animatedPreview = false
+  animatedPreview = false,
+  isPremium = true
 ): EffectDefinition {
-  return { id, name, category, description, params, styleTags, animatedPreview };
+  return { id, name, category, description, params, styleTags, animatedPreview, isPremium };
 }
 
 export const EFFECT_CATALOG: EffectDefinition[] = [
@@ -124,9 +149,9 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'gaussian-blur',
     'Gaussian Blur',
     'Blur',
-    'Smooth optical bell-curve blur across horizontal and vertical axes.',
+    'Softens the image evenly in every direction using smooth Gaussian convolution.',
     [
-      P.num('blurAmount', 'Blur Amount', 12, 0, 100, 0.5, 'Controls overall Gaussian blur radius strength in pixels.', 'px'),
+      P.num('blurAmount', 'Blur Radius', 12, 0, 100, 0.5, 'Controls overall Gaussian blur radius strength in pixels.', 'px'),
       P.num('horizontal', 'Horizontal Blur', 100, 0, 200, 1, 'Scales horizontal blur spread independently.', '%'),
       P.num('vertical', 'Vertical Blur', 100, 0, 200, 1, 'Scales vertical blur spread independently.', '%'),
       P.select('quality', 'Quality', 'high', QUALITY_OPTS, 'Controls sampling quality vs rendering speed.'),
@@ -138,10 +163,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'box-blur',
     'Box Blur',
     'Blur',
-    'Fast uniform rectangular kernel averaging blur.',
+    'Uses an averaging blur kernel to soften details evenly along horizontal and vertical radii.',
     [
-      P.num('radius', 'Blur Radius', 8, 0, 60, 1, 'Sets the box averaging kernel radius.', 'px'),
-      P.num('iterations', 'Iterations', 2, 1, 5, 1, 'Number of box passes; higher passes approximate Gaussian smoothness.'),
+      P.num('horizontalRadius', 'Horizontal Radius', 8, 0, 60, 1, 'Sets the horizontal box averaging radius.', 'px'),
+      P.num('verticalRadius', 'Vertical Radius', 8, 0, 60, 1, 'Sets the vertical box averaging radius.', 'px'),
+      P.num('iterations', 'Iterations', 2, 1, 5, 1, 'Number of averaging passes; higher passes smooth corners.'),
       P.bool('repeatEdgePixels', 'Repeat Edge Pixels', true, 'Extends border pixels outward to avoid transparent edges.'),
     ],
     ['After Effects Style']
@@ -150,10 +176,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'directional-blur',
     'Directional Blur',
     'Blur',
-    'Linear smear blur along an adjustable angle to simulate fast directional motion.',
+    'Creates linear motion-like smear blur along a chosen angle.',
     [
-      P.num('length', 'Blur Length', 24, 0, 140, 1, 'Distance in pixels that pixels streak along the blur angle.', 'px'),
-      P.num('angle', 'Direction Angle', 0, -180, 180, 1, 'Angle of directional streak in degrees.', '°'),
+      P.num('angle', 'Angle', 0, -180, 180, 1, 'Direction angle of the blur streak in degrees.', '°'),
+      P.num('length', 'Distance', 24, 0, 140, 1, 'Streak distance in pixels along the chosen angle.', 'px'),
+      P.num('intensity', 'Intensity', 100, 0, 100, 1, 'Overall mix intensity of directional blur.', '%'),
       P.num('samples', 'Samples', 12, 4, 24, 1, 'Number of samples taken along the directional vector.'),
     ],
     ['After Effects Style', 'Alight Motion Style']
@@ -162,11 +189,12 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'radial-blur',
     'Radial Blur',
     'Blur',
-    'Rotational or radial blur radiating around an adjustable focal center.',
+    'Creates blur radiating around an adjustable center point.',
     [
-      P.num('amount', 'Amount', 18, 0, 100, 1, 'Controls strength of the radial blur streaks.', '%'),
       P.num('centerX', 'Center X', 50, 0, 100, 1, 'Horizontal focal center position.', '%'),
       P.num('centerY', 'Center Y', 50, 0, 100, 1, 'Vertical focal center position.', '%'),
+      P.num('amount', 'Amount', 18, 0, 100, 1, 'Controls strength of the radial blur streaks.', '%'),
+      P.select('quality', 'Quality', 'high', QUALITY_OPTS, 'Controls radial sample count and smoothness.'),
       P.select('mode', 'Blur Type', 'spin', [
         { label: 'Spin', value: 'spin' },
         { label: 'Zoom', value: 'zoom' },
@@ -178,11 +206,12 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'zoom-blur',
     'Zoom Blur',
     'Blur',
-    'High-speed inward/outward burst blur radiating from a focal point.',
+    'Creates high-speed optical streaks that move outward from a center point.',
     [
-      P.num('strength', 'Zoom Strength', 25, 0, 100, 1, 'Controls how aggressively pixels streak toward the center.', '%'),
       P.num('centerX', 'Center X', 50, 0, 100, 1, 'Horizontal origin of zoom rays.', '%'),
       P.num('centerY', 'Center Y', 50, 0, 100, 1, 'Vertical origin of zoom rays.', '%'),
+      P.num('strength', 'Zoom Amount', 25, 0, 100, 1, 'Controls how far pixels streak outward from the center.', '%'),
+      P.num('intensity', 'Intensity', 100, 0, 100, 1, 'Blend intensity of the zoom blur effect.', '%'),
       P.num('samples', 'Samples', 12, 4, 24, 1, 'Sampling smoothness along zoom rays.'),
     ],
     ['CapCut Style', 'Alight Motion Style']
@@ -191,12 +220,13 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'motion-blur',
     'Motion Blur',
     'Blur',
-    'Simulates camera shutter motion streaks based on direction and shutter angle.',
+    'Simulates movement by blurring objects along their motion direction and camera shutter angle.',
     [
-      P.num('shutterAngle', 'Shutter Angle', 180, 0, 360, 5, 'Virtual camera shutter opening; 180° is natural cinematic blur.', '°'),
-      P.num('blurAmount', 'Blur Amount', 16, 0, 100, 1, 'Magnitude of trailing motion streak.', 'px'),
-      P.num('direction', 'Motion Direction', 15, -180, 180, 1, 'Angle of simulated movement vector.', '°'),
+      P.num('shutterAngle', 'Shutter Angle', 180, 0, 360, 5, 'Virtual camera shutter opening; 180° gives cinematic blur.', '°'),
       P.num('samples', 'Samples', 10, 4, 24, 1, 'Number of sub-frame steps integrated.'),
+      P.num('intensity', 'Intensity', 100, 0, 150, 1, 'Multiplier on motion streak strength.', '%'),
+      P.num('blurAmount', 'Distance', 16, 0, 100, 1, 'Base magnitude of trailing motion streak.', 'px'),
+      P.num('direction', 'Motion Direction', 15, -180, 180, 1, 'Angle of simulated movement vector.', '°'),
     ],
     ['After Effects Style', 'Alight Motion Style']
   ),
@@ -204,11 +234,12 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'lens-blur',
     'Lens Blur',
     'Blur',
-    'Optical depth-of-field blur emphasizing specular highlights.',
+    'Optical camera iris blur emphasizing specular highlight bloom and blade curvature.',
     [
-      P.num('radius', 'Iris Radius', 14, 0, 60, 1, 'Aperture blur diameter.', 'px'),
-      P.num('highlightBoost', 'Specular Boost', 25, 0, 100, 1, 'Boosts bright highlights into glowing aperture discs.', '%'),
-      P.num('threshold', 'Highlight Threshold', 200, 100, 255, 1, 'Luminance level where bokeh bloom triggers.'),
+      P.num('radius', 'Radius', 14, 0, 60, 1, 'Aperture blur diameter.', 'px'),
+      P.num('highlightBoost', 'Highlight Brightness', 35, 0, 100, 1, 'Boosts bright highlights into glowing aperture discs.', '%'),
+      P.num('bladeCurvature', 'Blade Curvature', 65, 0, 100, 1, 'Shapes iris from sharp polygon to smooth circular aperture.', '%'),
+      P.num('threshold', 'Highlight Threshold', 195, 100, 255, 1, 'Luminance level where specular bloom triggers.'),
     ],
     ['After Effects Style', 'Cinematic']
   ),
@@ -216,11 +247,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'bokeh-blur',
     'Bokeh Blur',
     'Blur',
-    'Softens the image while rendering luminous circular bokeh highlights.',
+    'Softens the frame while turning bright light sources into luminous circular bokeh discs.',
     [
-      P.num('radius', 'Blur Radius', 16, 0, 60, 1, 'Base out-of-focus blur strength.', 'px'),
-      P.num('bokehIntensity', 'Bokeh Glow', 45, 0, 100, 1, 'Brightness of expanded circular bokeh discs.', '%'),
-      P.num('threshold', 'Luminance Threshold', 190, 80, 255, 1, 'Minimum brightness required to form bokeh rings.'),
+      P.num('radius', 'Bokeh Size', 16, 2, 60, 1, 'Diameter of blurred bokeh circles.', 'px'),
+      P.num('threshold', 'Brightness Threshold', 185, 80, 255, 1, 'Minimum brightness required to form bokeh rings.'),
+      P.num('bokehIntensity', 'Intensity', 55, 0, 100, 1, 'Brightness and mix of circular bokeh highlights.', '%'),
     ],
     ['CapCut Style', 'Cinematic']
   ),
@@ -286,11 +317,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'tilt-shift',
     'Tilt Shift',
     'Blur',
-    'Miniature lens effect keeping a horizontal or angled band sharp while blurring top and bottom.',
+    'Miniature lens effect keeping a chosen focal strip sharp while softly blurring edges.',
     [
+      P.num('bandPosition', 'Focus Position', 50, 10, 90, 1, 'Vertical position of the sharp focal plane.', '%'),
       P.num('blurAmount', 'Blur Strength', 18, 0, 60, 1, 'Blur intensity outside the focus band.', 'px'),
-      P.num('bandPosition', 'Focus Band Y', 50, 10, 90, 1, 'Vertical position of the sharp focal plane.', '%'),
-      P.num('bandWidth', 'Band Width', 24, 5, 70, 1, 'Thickness of the sharp focus strip.', '%'),
+      P.num('bandWidth', 'Transition Size', 26, 5, 70, 1, 'Width & feather size of the transition from sharp to blurred.', '%'),
       P.num('angle', 'Plane Angle', 0, -45, 45, 1, 'Tilt angle of the focal strip.', '°'),
     ],
     ['Cinematic', 'After Effects Style']
@@ -301,11 +332,24 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Blur',
     'Multi-sample directional smear simulating high-velocity pixel motion vectors.',
     [
-      P.num('shutterSamples', 'Samples', 12, 4, 24, 1, 'Integration sample count.'),
-      P.num('strength', 'Vector Strength', 20, 0, 100, 1, 'Pixel streak distance.', 'px'),
+      P.num('shutterSamples', 'Frame Samples', 12, 4, 24, 1, 'Integration sample count.'),
+      P.num('strength', 'Strength', 20, 0, 100, 1, 'Pixel streak distance.', 'px'),
       P.num('angle', 'Flow Angle', 0, -180, 180, 1, 'Primary motion vector direction.', '°'),
     ],
     ['After Effects Style']
+  ),
+  def(
+    'pixel-motion',
+    'Pixel Motion',
+    'Motion',
+    'Synthesizes smooth optical-flow motion trails between sub-frame pixel displacements.',
+    [
+      P.num('strength', 'Strength', 28, 0, 100, 1, 'Velocity streak amplitude.', 'px'),
+      P.num('smoothness', 'Smoothness', 65, 0, 100, 1, 'Temporal vector blending smoothness.', '%'),
+      P.num('frameSamples', 'Frame Samples', 12, 4, 24, 1, 'Number of interpolated motion samples per frame.'),
+      P.num('angle', 'Motion Angle', 0, -180, 180, 1, 'Directional motion bias angle.', '°'),
+    ],
+    ['After Effects Style', 'Alight Motion Style']
   ),
   def(
     'radial-zoom',
@@ -604,14 +648,15 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'rgb-split',
     'RGB Split',
     'RGB',
-    'Independently shifts Red, Green, and Blue channels across X and Y axes.',
+    'Independently shifts Red, Green, and Blue channels along adjustable offsets and angle.',
     [
-      P.num('redX', 'Red Offset X', 12, -80, 80, 1, 'Horizontal shift of Red channel.', 'px'),
-      P.num('redY', 'Red Offset Y', 0, -80, 80, 1, 'Vertical shift of Red channel.', 'px'),
-      P.num('greenX', 'Green Offset X', 0, -80, 80, 1, 'Horizontal shift of Green channel.', 'px'),
-      P.num('greenY', 'Green Offset Y', 0, -80, 80, 1, 'Vertical shift of Green channel.', 'px'),
-      P.num('blueX', 'Blue Offset X', -12, -80, 80, 1, 'Horizontal shift of Blue channel.', 'px'),
-      P.num('blueY', 'Blue Offset Y', 0, -80, 80, 1, 'Vertical shift of Blue channel.', 'px'),
+      P.num('redX', 'Red Offset', 12, -80, 80, 1, 'Horizontal/directional shift of Red channel.', 'px'),
+      P.num('greenX', 'Green Offset', 0, -80, 80, 1, 'Horizontal/directional shift of Green channel.', 'px'),
+      P.num('blueX', 'Blue Offset', -12, -80, 80, 1, 'Horizontal/directional shift of Blue channel.', 'px'),
+      P.num('angle', 'Angle', 0, -180, 180, 1, 'Direction angle along which RGB planes separate.', '°'),
+      P.num('redY', 'Red Offset Y', 0, -80, 80, 1, 'Extra vertical shift of Red channel.', 'px'),
+      P.num('greenY', 'Green Offset Y', 0, -80, 80, 1, 'Extra vertical shift of Green channel.', 'px'),
+      P.num('blueY', 'Blue Offset Y', 0, -80, 80, 1, 'Extra vertical shift of Blue channel.', 'px'),
       P.num('intensity', 'Split Intensity', 100, 0, 100, 1, 'Overall blend strength of channel separation.', '%'),
     ],
     ['CapCut Style', 'Alight Motion Style', 'After Effects Style']
@@ -620,13 +665,14 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'chromatic-aberration',
     'Chromatic Aberration',
     'Lens Effects',
-    'Optical radial lens dispersion pulling Red and Blue edges outward from center.',
+    'Optical radial lens dispersion pulling Red, Green, and Blue wavelengths outward.',
     [
-      P.num('redShift', 'Red Separation', 10, -40, 40, 0.5, 'Radial stretch applied to Red wavelength.', 'px'),
-      P.num('blueShift', 'Blue Separation', -10, -40, 40, 0.5, 'Radial stretch applied to Blue wavelength.', 'px'),
+      P.num('redShift', 'Red Offset', 10, -40, 40, 0.5, 'Radial stretch applied to Red wavelength.', 'px'),
+      P.num('greenShift', 'Green Offset', 0, -40, 40, 0.5, 'Radial stretch applied to Green wavelength.', 'px'),
+      P.num('blueShift', 'Blue Offset', -10, -40, 40, 0.5, 'Radial stretch applied to Blue wavelength.', 'px'),
+      P.num('intensity', 'Intensity', 85, 0, 100, 1, 'Blend mix of optical dispersion.', '%'),
       P.num('centerX', 'Lens Center X', 50, 0, 100, 1, 'Optical axis X.', '%'),
       P.num('centerY', 'Lens Center Y', 50, 0, 100, 1, 'Optical axis Y.', '%'),
-      P.num('intensity', 'Intensity', 85, 0, 100, 1, 'Blend mix of dispersion.', '%'),
     ],
     ['After Effects Style', 'Cinematic']
   ),
@@ -848,8 +894,14 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'wave-warp',
     'Wave Warp',
     'Distortion',
-    'Smooth sinusoidal geometric warping across horizontal or vertical axes.',
+    'Creates rhythmic geometric waves across the image with selectable waveform profiles.',
     [
+      P.select('waveType', 'Wave Type', 'sine', [
+        { label: 'Sine', value: 'sine' },
+        { label: 'Triangle', value: 'triangle' },
+        { label: 'Square', value: 'square' },
+        { label: 'Sawtooth', value: 'sawtooth' },
+      ], 'Shape profile of the distortion wave.'),
       P.num('waveHeight', 'Wave Height', 18, 0, 100, 1, 'Peak displacement amplitude in pixels.', 'px'),
       P.num('waveWidth', 'Wave Width', 120, 20, 400, 5, 'Distance between wave crests.', 'px'),
       P.num('direction', 'Direction', 0, -180, 180, 1, 'Angle of wave propagation.', '°'),
@@ -879,11 +931,12 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Distortion',
     'Concentric water-drop ripples radiating from a selectable epicenter.',
     [
+      P.num('radius', 'Radius', 75, 10, 120, 1, 'Maximum outward reach of ripples.', '%'),
       P.num('amount', 'Amplitude', 16, 0, 80, 1, 'Height of concentric ripples.', 'px'),
       P.num('frequency', 'Frequency', 18, 2, 60, 1, 'Number of concentric rings.'),
+      P.num('speed', 'Speed', 3, 0, 12, 0.2, 'Outward wave speed.', 'x'),
       P.num('centerX', 'Center X', 50, 0, 100, 1, 'Horizontal ripple origin.', '%'),
       P.num('centerY', 'Center Y', 50, 0, 100, 1, 'Vertical ripple origin.', '%'),
-      P.num('speed', 'Speed', 3, 0, 12, 0.2, 'Outward wave speed.', 'x'),
     ],
     ['CapCut Style', 'Alight Motion Style'],
     true
@@ -907,8 +960,10 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Distortion',
     'Maps the center onto a 3D convex or concave sphere.',
     [
-      P.num('amount', 'Sphere Curvature', 65, -100, 100, 1, 'Positive bulges outward; negative pinches inward.', '%'),
+      P.num('amount', 'Amount', 65, -100, 100, 1, 'Positive bulges outward; negative pinches inward.', '%'),
       P.num('radius', 'Radius', 55, 10, 100, 1, 'Affected circular radius.', '%'),
+      P.num('centerX', 'Center X', 50, 0, 100, 1, 'Horizontal sphere center.', '%'),
+      P.num('centerY', 'Center Y', 50, 0, 100, 1, 'Vertical sphere center.', '%'),
     ],
     ['After Effects Style']
   ),
@@ -964,28 +1019,54 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'displacement-map',
     'Displacement Map',
     'Distortion',
-    'Shifts pixels horizontally and vertically using internal luminance or turbulence.',
+    'Shifts pixels horizontally and vertically using a luminance, color channel, or procedural map source.',
     [
-      P.num('horizDisp', 'Horizontal Disp', 24, -100, 100, 1, 'Max X displacement from luminance.', 'px'),
-      P.num('vertDisp', 'Vertical Disp', 24, -100, 100, 1, 'Max Y displacement from luminance.', 'px'),
-      P.select('channel', 'Source Channel', 'luma', [
-        { label: 'Luminance', value: 'luma' },
+      P.select('channel', 'Map Source', 'luma', [
+        { label: 'Self Luminance', value: 'luma' },
         { label: 'Red Channel', value: 'red' },
         { label: 'Green Channel', value: 'green' },
-      ], 'Channel used to drive pixel offset.'),
+        { label: 'Procedural Noise', value: 'noise' },
+        { label: 'Wave Pattern', value: 'wave' },
+      ], 'Source map used to drive pixel offset.'),
+      P.num('horizDisp', 'Horizontal Displacement', 24, -100, 100, 1, 'Max X displacement from map values.', 'px'),
+      P.num('vertDisp', 'Vertical Displacement', 24, -100, 100, 1, 'Max Y displacement from map values.', 'px'),
+      P.select('edgeBehavior', 'Edge Behavior', 'clamp', [
+        { label: 'Clamp Edges', value: 'clamp' },
+        { label: 'Wrap Tile', value: 'wrap' },
+        { label: 'Mirror Reflect', value: 'mirror' },
+      ], 'Controls how pixels displaced outside the frame edge behave.'),
     ],
     ['After Effects Style']
+  ),
+  def(
+    'corner-pin',
+    'Corner Pin',
+    'Distortion',
+    'Maps all four corners independently to warp the clip onto angled screens, billboards, or perspective surfaces.',
+    [
+      P.cornerPinPad('cornerPad', 'Interactive 4-Corner Pin', 'sync', 'Drag the 4 corner handles below or adjust exact coordinates.'),
+      P.num('topLeftX', 'Top Left X', 6, -30, 130, 0.5, 'Horizontal position of top-left corner.', '%'),
+      P.num('topLeftY', 'Top Left Y', 8, -30, 130, 0.5, 'Vertical position of top-left corner.', '%'),
+      P.num('topRightX', 'Top Right X', 94, -30, 130, 0.5, 'Horizontal position of top-right corner.', '%'),
+      P.num('topRightY', 'Top Right Y', 8, -30, 130, 0.5, 'Vertical position of top-right corner.', '%'),
+      P.num('bottomRightX', 'Bottom Right X', 100, -30, 130, 0.5, 'Horizontal position of bottom-right corner.', '%'),
+      P.num('bottomRightY', 'Bottom Right Y', 100, -30, 130, 0.5, 'Vertical position of bottom-right corner.', '%'),
+      P.num('bottomLeftX', 'Bottom Left X', 0, -30, 130, 0.5, 'Horizontal position of bottom-left corner.', '%'),
+      P.num('bottomLeftY', 'Bottom Left Y', 100, -30, 130, 0.5, 'Vertical position of bottom-left corner.', '%'),
+    ],
+    ['After Effects Style', 'Alight Motion Style']
   ),
   def(
     'perspective-warp',
     'Perspective Warp',
     'Distortion',
-    'Tilts horizontal and vertical perspective planes.',
+    'Changes horizontal and vertical perspective planes with adjustable distortion scaling.',
     [
-      P.num('tiltX', 'Horizontal Tilt', 20, -60, 60, 1, 'Horizontal perspective trapezoid skew.', '%'),
-      P.num('tiltY', 'Vertical Tilt', 0, -60, 60, 1, 'Vertical perspective trapezoid skew.', '%'),
+      P.num('tiltX', 'Vertical Perspective', 20, -60, 60, 1, 'Vertical perspective trapezoid tilt.', '%'),
+      P.num('tiltY', 'Horizontal Perspective', 0, -60, 60, 1, 'Horizontal perspective trapezoid tilt.', '%'),
+      P.num('distortionScale', 'Distortion Scale', 100, 40, 200, 1, 'Overall perspective projection scale.', '%'),
     ],
-    ['After Effects Style']
+    ['After Effects Style', '3D Effects']
   ),
   def(
     'mesh-warp',
@@ -1002,11 +1083,18 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'liquify',
     'Liquify',
     'Distortion',
-    'Fluid push-and-swirl surface deformation.',
+    'Allows interactive brush deformation to push, pull, or swirl image pixels.',
     [
-      P.num('pushX', 'Fluid Push X', 28, -100, 100, 1, 'Horizontal fluid flow.', 'px'),
-      P.num('pushY', 'Fluid Push Y', -18, -100, 100, 1, 'Vertical fluid flow.', 'px'),
-      P.num('radius', 'Brush Radius', 45, 10, 100, 1, 'Size of fluid warp zone.', '%'),
+      P.liquifyPad('strokesJson', 'Interactive Liquify Brush', '[]', 'Paint directly on the pad below to warp pixels, or use Reset Strokes.'),
+      P.num('brushSize', 'Brush Size', 28, 8, 80, 1, 'Diameter of interactive brush strokes.', '%'),
+      P.num('strength', 'Strength', 55, 5, 100, 1, 'Deformation strength per stroke.', '%'),
+      P.select('direction', 'Brush Mode', 'push', [
+        { label: 'Push Forward', value: 'push' },
+        { label: 'Pull / Pinch', value: 'pull' },
+        { label: 'Swirl Vortex', value: 'swirl' },
+      ], 'Chooses how the liquify brush deforms pixels.'),
+      P.num('pushX', 'Quick Push X', 0, -100, 100, 1, 'Optional center fluid offset X.', 'px'),
+      P.num('pushY', 'Quick Push Y', 0, -100, 100, 1, 'Optional center fluid offset Y.', 'px'),
     ],
     ['After Effects Style', 'Alight Motion Style']
   ),
@@ -1050,13 +1138,16 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'mirror-distortion',
     'Mirror',
     'Distortion',
-    'Symmetrical horizontal, vertical, or quad reflection mirror.',
+    'Symmetrical reflection across an adjustable axis, angle, and center offset.',
     [
-      P.select('axis', 'Mirror Axis', 'horizontal', [
+      P.select('axis', 'Reflection Axis', 'horizontal', [
         { label: 'Horizontal (Left -> Right)', value: 'horizontal' },
         { label: 'Vertical (Top -> Bottom)', value: 'vertical' },
         { label: 'Quad Kaleido', value: 'quad' },
+        { label: 'Diagonal Split', value: 'diagonal' },
       ], 'Reflection symmetry mode.'),
+      P.num('angle', 'Angle', 0, -180, 180, 1, 'Rotates the mirror reflection axis.', '°'),
+      P.num('centerOffset', 'Center Offset', 0, -45, 45, 1, 'Shifts the mirror seam away from center.', '%'),
     ],
     ['CapCut Style', 'Alight Motion Style']
   ),
@@ -1064,10 +1155,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'kaleidoscope',
     'Kaleidoscope',
     'Distortion',
-    'Multi-facet angular mirror mandala symmetry.',
+    'Multi-facet angular mirror mandala symmetry with adjustable zoom.',
     [
       P.num('segments', 'Segments', 6, 3, 16, 1, 'Number of mirrored radial wedges.'),
       P.num('rotation', 'Rotation', 0, 0, 360, 2, 'Angular spin of mandala.', '°'),
+      P.num('zoom', 'Zoom', 100, 40, 220, 2, 'Magnification inside radial wedges.', '%'),
     ],
     ['Alight Motion Style', 'After Effects Style']
   ),
@@ -1096,6 +1188,17 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
 
   // ================= E. COLOR CORRECTION =================
   def(
+    'brightness-contrast',
+    'Brightness and Contrast',
+    'Color Correction',
+    'Adjusts overall tonal brightness and contrast separation simultaneously.',
+    [
+      P.num('brightness', 'Brightness', 12, -100, 100, 1, 'Shifts overall image luminance brighter or darker.', '%'),
+      P.num('contrast', 'Contrast', 20, -100, 100, 1, 'Expands or softens difference between dark and light tones.', '%'),
+    ],
+    ['After Effects Style', 'CapCut Style']
+  ),
+  def(
     'brightness',
     'Brightness',
     'Color Correction',
@@ -1115,8 +1218,12 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'exposure',
     'Exposure',
     'Color Correction',
-    'Photographic stop-based light gain adjustment.',
-    [P.num('stops', 'Exposure (EV)', 0.5, -3, 3, 0.05, 'Exposure stops (+/- EV).', 'EV')],
+    'Photographic exposure stops, black-level offset, and gamma correction.',
+    [
+      P.num('stops', 'Exposure (EV)', 0.5, -3, 3, 0.05, 'Exposure stops (+/- EV).', 'EV'),
+      P.num('offset', 'Offset', 0, -0.5, 0.5, 0.01, 'Shifts black floor and overall luminance linearly.'),
+      P.num('gamma', 'Gamma Correction', 1.0, 0.2, 3, 0.05, 'Adjusts midtone response curve.'),
+    ],
     ['After Effects Style', 'Cinematic']
   ),
   def(
@@ -1126,6 +1233,18 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Non-linear midtone brightness curve preserving black and white points.',
     [P.num('gamma', 'Gamma', 1.2, 0.2, 3, 0.05, 'Midtone power curve.')],
     ['After Effects Style']
+  ),
+  def(
+    'hue-saturation',
+    'Hue and Saturation',
+    'Color Correction',
+    'Adjusts color hue rotation, saturation intensity, and overall lightness.',
+    [
+      P.num('hue', 'Hue', 0, -180, 180, 1, 'Rotates colors around the 360° hue wheel.', '°'),
+      P.num('saturation', 'Saturation', 25, -100, 100, 1, 'Increases or mutes color intensity.', '%'),
+      P.num('lightness', 'Lightness', 0, -100, 100, 1, 'Raises or lowers tonal lightness.', '%'),
+    ],
+    ['After Effects Style', 'CapCut Style']
   ),
   def(
     'saturation',
@@ -1140,8 +1259,22 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Vibrance',
     'Color Correction',
     'Smart saturation boosting muted colors while protecting skin tones from clipping.',
-    [P.num('amount', 'Vibrance', 40, -100, 100, 1, 'Intelligent saturation boost.', '%')],
+    [
+      P.num('amount', 'Vibrance', 40, -100, 100, 1, 'Intelligent saturation boost focused on muted hues.', '%'),
+      P.num('saturation', 'Saturation', 0, -100, 100, 1, 'Additional global saturation multiplier.', '%'),
+    ],
     ['After Effects Style']
+  ),
+  def(
+    'temperature-tint',
+    'Temperature and Tint',
+    'Color Correction',
+    'Adjusts color temperature warmth/coolness alongside green/magenta tint.',
+    [
+      P.num('temperature', 'Temperature', 18, -100, 100, 1, 'Negative = Cool Blue; Positive = Warm Amber.', '%'),
+      P.num('tint', 'Tint', 0, -100, 100, 1, 'Negative = Green; Positive = Magenta.', '%'),
+    ],
+    ['After Effects Style', 'CapCut Style']
   ),
   def(
     'temperature',
@@ -1169,6 +1302,35 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
       P.num('tint', 'Tint', 0, -100, 100, 1, 'Green/magenta tint balance.', '%'),
     ],
     ['After Effects Style', 'Cinematic']
+  ),
+  def(
+    'black-and-white',
+    'Black and White',
+    'Color Correction',
+    'Converts footage to sculpted monochrome with individual Red, Yellow, Green, Cyan, Blue, and Magenta luminance weights.',
+    [
+      P.num('red', 'Reds', 40, -200, 300, 2, 'Controls brightness of red tones in monochrome.', '%'),
+      P.num('yellow', 'Yellows', 60, -200, 300, 2, 'Controls brightness of yellow/skin tones.', '%'),
+      P.num('green', 'Greens', 40, -200, 300, 2, 'Controls brightness of green foliage tones.', '%'),
+      P.num('cyan', 'Cyans', 60, -200, 300, 2, 'Controls brightness of cyan tones.', '%'),
+      P.num('blue', 'Blues', 20, -200, 300, 2, 'Darkens or brightens blue skies.', '%'),
+      P.num('magenta', 'Magentas', 80, -200, 300, 2, 'Controls brightness of magenta/purple tones.', '%'),
+      P.color('tintColor', 'Monochrome Tint', '#d4c5a9', 'Optional warm sepia or cool silver tint color.'),
+      P.num('tintAmount', 'Tint Mix', 0, 0, 100, 1, 'Blends the chosen tint color into grayscale.', '%'),
+    ],
+    ['After Effects Style', 'Cinematic']
+  ),
+  def(
+    'sepia',
+    'Sepia',
+    'Color Correction',
+    'Applies classic warm archival brown-silver photographic sepia toning.',
+    [
+      P.num('intensity', 'Sepia Intensity', 85, 0, 100, 1, 'Controls blend strength of archival sepia toning.', '%'),
+      P.num('warmth', 'Tone Warmth', 20, -40, 60, 1, 'Shifts sepia balance between antique amber and cool silver-brown.', '%'),
+      P.num('contrast', 'Contrast Boost', 10, -40, 60, 1, 'Enhances tonal contrast alongside sepia toning.', '%'),
+    ],
+    ['Cinematic', 'CapCut Style']
   ),
   def(
     'highlights',
@@ -1214,11 +1376,17 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'color-balance',
     'Color Balance',
     'Color Correction',
-    'Independent Red, Green, and Blue gain sliders.',
+    'Adjusts Red, Green, and Blue balance independently across Shadows, Midtones, and Highlights.',
     [
-      P.num('red', 'Red Balance', 12, -100, 100, 1, 'Red channel bias.', '%'),
-      P.num('green', 'Green Balance', 0, -100, 100, 1, 'Green channel bias.', '%'),
-      P.num('blue', 'Blue Balance', -12, -100, 100, 1, 'Blue channel bias.', '%'),
+      P.num('shadowRed', 'Shadow Red', 0, -100, 100, 1, 'Red/Cyan bias in dark shadows.', '%'),
+      P.num('shadowGreen', 'Shadow Green', 0, -100, 100, 1, 'Green/Magenta bias in dark shadows.', '%'),
+      P.num('shadowBlue', 'Shadow Blue', 8, -100, 100, 1, 'Blue/Yellow bias in dark shadows.', '%'),
+      P.num('midtoneRed', 'Midtone Red', 10, -100, 100, 1, 'Red/Cyan bias in midtones.', '%'),
+      P.num('midtoneGreen', 'Midtone Green', 0, -100, 100, 1, 'Green/Magenta bias in midtones.', '%'),
+      P.num('midtoneBlue', 'Midtone Blue', -8, -100, 100, 1, 'Blue/Yellow bias in midtones.', '%'),
+      P.num('highlightRed', 'Highlight Red', 8, -100, 100, 1, 'Red/Cyan bias in bright highlights.', '%'),
+      P.num('highlightGreen', 'Highlight Green', 4, -100, 100, 1, 'Green/Magenta bias in bright highlights.', '%'),
+      P.num('highlightBlue', 'Highlight Blue', -10, -100, 100, 1, 'Blue/Yellow bias in bright highlights.', '%'),
     ],
     ['After Effects Style']
   ),
@@ -1226,11 +1394,13 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'levels',
     'Levels',
     'Color Correction',
-    'Remaps input black, midtone gamma, and white points.',
+    'Remaps input black, gray midtone point, white point, and output floor/ceiling.',
     [
-      P.num('blackIn', 'Input Black', 10, 0, 200, 1, 'Pixels darker than this become pure black.'),
-      P.num('gamma', 'Midtone Gamma', 1.0, 0.2, 3, 0.05, 'Midpoint tonal curve.'),
-      P.num('whiteIn', 'Input White', 240, 55, 255, 1, 'Pixels brighter than this become pure white.'),
+      P.num('blackIn', 'Black Point', 10, 0, 200, 1, 'Input pixels darker than this clip to black.'),
+      P.num('gamma', 'Gray Point', 1.0, 0.2, 3, 0.05, 'Midpoint tonal gamma curve.'),
+      P.num('whiteIn', 'White Point', 240, 55, 255, 1, 'Input pixels brighter than this clip to white.'),
+      P.num('outputBlack', 'Output Black', 0, 0, 200, 1, 'Lifts darkest output black level.'),
+      P.num('outputWhite', 'Output White', 255, 55, 255, 1, 'Compresses brightest output white level.'),
     ],
     ['After Effects Style']
   ),
@@ -1238,11 +1408,28 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'curves',
     'Curves',
     'Color Correction',
-    'Parametric S-curve tonal shaping across Shadows, Midtones, and Highlights.',
+    'Interactive RGB, Red, Green, and Blue spline curves for precision tonal and color grading.',
     [
-      P.num('shadows', 'Shadows Curve', -12, -50, 50, 1, 'Low-end curve bend.', '%'),
-      P.num('midtones', 'Midtones Curve', 8, -50, 50, 1, 'Center curve lift.', '%'),
-      P.num('highlights', 'Highlights Curve', 14, -50, 50, 1, 'High-end curve boost.', '%'),
+      P.select('channelMode', 'Curve Channel', 'rgb', [
+        { label: 'Master RGB', value: 'rgb' },
+        { label: 'Red Channel', value: 'red' },
+        { label: 'Green Channel', value: 'green' },
+        { label: 'Blue Channel', value: 'blue' },
+      ], 'Choose which curve channel to inspect and edit.'),
+      P.curves(
+        'curvePoints',
+        'Interactive Spline Curve',
+        JSON.stringify({
+          rgb: [[0, 0], [0.25, 0.21], [0.75, 0.81], [1, 1]],
+          red: [[0, 0], [0.5, 0.5], [1, 1]],
+          green: [[0, 0], [0.5, 0.5], [1, 1]],
+          blue: [[0, 0], [0.5, 0.5], [1, 1]],
+        }),
+        'Click on the graph to add control points, drag points to shape contrast, or right-click to remove.'
+      ),
+      P.num('shadows', 'Shadows Fine Tune', 0, -50, 50, 1, 'Quick low-end curve offset.', '%'),
+      P.num('midtones', 'Midtones Fine Tune', 0, -50, 50, 1, 'Quick center curve lift.', '%'),
+      P.num('highlights', 'Highlights Fine Tune', 0, -50, 50, 1, 'Quick high-end curve boost.', '%'),
     ],
     ['After Effects Style', 'Cinematic']
   ),
@@ -1274,10 +1461,23 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'selective-color',
     'Selective Color',
     'Color Correction',
-    'Keeps a chosen target hue in full color while desaturating everything else (Sin City look).',
+    'Fine-tunes Cyan, Magenta, Yellow, and Black ink balance inside a targeted color range (or isolates a hue).',
     [
-      P.color('keepColor', 'Keep Color', '#ef4444', 'Color to preserve in full saturation.'),
-      P.num('tolerance', 'Hue Range', 42, 5, 120, 1, 'Hue matching width.', '°'),
+      P.select('targetColor', 'Target Color', 'reds', [
+        { label: 'Reds', value: 'reds' },
+        { label: 'Yellows', value: 'yellows' },
+        { label: 'Greens', value: 'greens' },
+        { label: 'Cyans', value: 'cyans' },
+        { label: 'Blues', value: 'blues' },
+        { label: 'Magentas', value: 'magentas' },
+        { label: 'Isolate Keep Color', value: 'isolate' },
+      ], 'Color family affected by selective CMYK adjustments or isolation.'),
+      P.num('cyan', 'Cyan', 0, -100, 100, 1, 'Adjusts Cyan ink level within target hues.', '%'),
+      P.num('magenta', 'Magenta', 0, -100, 100, 1, 'Adjusts Magenta ink level within target hues.', '%'),
+      P.num('yellow', 'Yellow', 18, -100, 100, 1, 'Adjusts Yellow ink level within target hues.', '%'),
+      P.num('black', 'Black', 0, -100, 100, 1, 'Adjusts darkness/black level within target hues.', '%'),
+      P.num('tolerance', 'Hue Range', 42, 5, 120, 1, 'Hue matching width around target color.', '°'),
+      P.color('keepColor', 'Isolate Hue Color', '#ef4444', 'Used when Target Color is set to Isolate Keep Color.'),
     ],
     ['CapCut Style', 'Cinematic']
   ),
@@ -1475,11 +1675,12 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'neon-glow',
     'Neon Glow',
     'Glow',
-    'High-saturation electric neon edge and highlight bloom.',
+    'High-saturation electric neon edge and highlight bloom with optional flicker.',
     [
-      P.num('intensity', 'Neon Power', 120, 0, 250, 1, 'Glow brightness.', '%'),
-      P.num('radius', 'Aura Radius', 24, 2, 70, 1, 'Spread distance.', 'px'),
-      P.color('color', 'Neon Hue', '#c026d3', 'Electric neon color.'),
+      P.color('color', 'Color', '#c026d3', 'Electric neon hue.'),
+      P.num('radius', 'Glow Size', 24, 2, 70, 1, 'Spread distance.', 'px'),
+      P.num('intensity', 'Brightness', 120, 0, 250, 1, 'Neon glow brightness.', '%'),
+      P.num('flicker', 'Flicker', 0, 0, 100, 1, 'Simulates subtle animated neon tube flicker.', '%'),
     ],
     ['CapCut Style', 'Alight Motion Style']
   ),
@@ -1513,9 +1714,9 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Lighting',
     'Photographic highlight halation softening specular peaks.',
     [
+      P.num('intensity', 'Intensity', 75, 0, 180, 1, 'Bloom mix.', '%'),
       P.num('threshold', 'Threshold', 180, 60, 255, 1, 'Minimum brightness for bloom.'),
-      P.num('radius', 'Bloom Radius', 26, 2, 80, 1, 'Spread size.', 'px'),
-      P.num('intensity', 'Strength', 75, 0, 180, 1, 'Bloom mix.', '%'),
+      P.num('radius', 'Spread', 26, 2, 80, 1, 'Halation spread size.', 'px'),
     ],
     ['Cinematic', 'After Effects Style']
   ),
@@ -1525,10 +1726,10 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Lighting',
     'Volumetric shafts of light radiating outward from bright highlights.',
     [
+      P.num('centerX', 'Source Position X', 50, 0, 100, 1, 'Horizontal light origin.', '%'),
+      P.num('centerY', 'Source Position Y', 25, 0, 100, 1, 'Vertical light origin.', '%'),
       P.num('length', 'Ray Length', 55, 5, 100, 1, 'How far light beams extend.', '%'),
-      P.num('centerX', 'Source X', 50, 0, 100, 1, 'Horizontal light origin.', '%'),
-      P.num('centerY', 'Source Y', 25, 0, 100, 1, 'Vertical light origin.', '%'),
-      P.num('intensity', 'Brightness', 70, 0, 150, 1, 'Ray brightness.', '%'),
+      P.num('intensity', 'Intensity', 70, 0, 150, 1, 'Ray brightness.', '%'),
       P.color('color', 'Ray Color', '#fde68a', 'Light shaft color.'),
     ],
     ['After Effects Style', 'Cinematic']
@@ -1539,9 +1740,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Lighting',
     'Dramatic volumetric atmospheric light streaks piercing through scenes.',
     [
-      P.num('density', 'Ray Density', 65, 10, 100, 1, 'Ray thickness.', '%'),
-      P.num('centerX', 'Sun X', 35, 0, 100, 1, 'Light source X.', '%'),
-      P.num('centerY', 'Sun Y', 15, 0, 100, 1, 'Light source Y.', '%'),
+      P.num('centerX', 'Origin X', 35, 0, 100, 1, 'Light source X.', '%'),
+      P.num('centerY', 'Origin Y', 15, 0, 100, 1, 'Light source Y.', '%'),
+      P.num('density', 'Density', 65, 10, 100, 1, 'Ray thickness and beam concentration.', '%'),
+      P.num('exposure', 'Exposure', 80, 10, 150, 1, 'Brightness exposure of atmospheric rays.', '%'),
+      P.num('decay', 'Decay', 65, 10, 100, 1, 'How rapidly beams fade with distance from origin.', '%'),
       P.color('color', 'Sun Tint', '#fef08a', 'Beam hue.'),
     ],
     ['Cinematic']
@@ -1552,10 +1755,15 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Lens Effects',
     'Optical anamorphic streak and hexagonal aperture ghosts.',
     [
-      P.num('posX', 'Flare X', 28, 0, 100, 1, 'Horizontal flare position.', '%'),
-      P.num('posY', 'Flare Y', 25, 0, 100, 1, 'Vertical flare position.', '%'),
+      P.num('posX', 'Position X', 28, 0, 100, 1, 'Horizontal flare position.', '%'),
+      P.num('posY', 'Position Y', 25, 0, 100, 1, 'Vertical flare position.', '%'),
       P.num('intensity', 'Brightness', 80, 0, 150, 1, 'Flare brightness.', '%'),
-      P.num('anamorphicStreak', 'Anamorphic Streak', 60, 0, 100, 1, 'Horizontal blue cinema streak length.', '%'),
+      P.select('flareType', 'Flare Type', 'anamorphic', [
+        { label: 'Anamorphic Cinema', value: 'anamorphic' },
+        { label: 'Warm Sunburst', value: 'sunburst' },
+        { label: 'Optical Rings', value: 'rings' },
+      ], 'Optical lens flare style.'),
+      P.num('anamorphicStreak', 'Anamorphic Streak', 60, 0, 100, 1, 'Horizontal cinema streak length.', '%'),
       P.color('color', 'Flare Color', '#60a5fa', 'Primary flare hue.'),
     ],
     ['Cinematic', 'After Effects Style']
@@ -1566,11 +1774,20 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Lighting',
     'Organic warm film light burn washing across frame edges.',
     [
-      P.num('intensity', 'Leak Intensity', 65, 0, 100, 1, 'Light leak brightness.', '%'),
+      P.select('style', 'Style', 'warm-film', [
+        { label: 'Warm Film Burn', value: 'warm-film' },
+        { label: 'Sunset Sweep', value: 'sunset' },
+        { label: 'Prism Split', value: 'prism' },
+        { label: 'Corner Glow', value: 'corner' },
+      ], 'Visual layout of the analog light leak.'),
+      P.num('intensity', 'Opacity', 65, 0, 100, 1, 'Light leak brightness and opacity.', '%'),
+      P.num('warmth', 'Warmth', 60, 0, 100, 1, 'Amber/orange warmth saturation.', '%'),
+      P.num('animationSpeed', 'Animation Speed', 1.2, 0, 5, 0.1, 'Organic drift velocity over time.', 'x'),
       P.num('position', 'Sweep Position', 30, 0, 100, 1, 'Horizontal placement of burn.', '%'),
       P.color('color', 'Leak Color', '#f97316', 'Warm leak hue.'),
     ],
-    ['CapCut Style', 'Retro']
+    ['CapCut Style', 'Retro'],
+    true
   ),
   def(
     'light-sweep',
@@ -1638,16 +1855,31 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
   def(
     'drop-shadow',
     'Drop Shadow',
-    'Lighting',
+    '3D Effects',
     'Projects a soft directional shadow behind transparent text, shapes, or keyed clips.',
     [
-      P.color('color', 'Shadow Color', '#000000', 'Color of projected shadow.'),
       P.num('opacity', 'Opacity', 75, 0, 100, 1, 'Shadow transparency.', '%'),
-      P.num('distance', 'Distance', 18, 0, 100, 1, 'Offset distance from object.', 'px'),
       P.num('angle', 'Angle', 135, -180, 180, 1, 'Direction of light cast.', '°'),
-      P.num('blur', 'Softness Blur', 16, 0, 60, 1, 'Shadow edge feather.', 'px'),
+      P.num('distance', 'Distance', 18, 0, 100, 1, 'Offset distance from object.', 'px'),
+      P.num('blur', 'Softness', 16, 0, 60, 1, 'Shadow edge feather.', 'px'),
+      P.color('color', 'Shadow Color', '#000000', 'Color of projected shadow.'),
     ],
-    ['After Effects Style']
+    ['After Effects Style', '3D Effects']
+  ),
+  def(
+    'inner-shadow',
+    'Inner Shadow',
+    '3D Effects',
+    'Creates a recessed internal shadow inside layer borders for inset depth.',
+    [
+      P.num('opacity', 'Opacity', 70, 0, 100, 1, 'Inner shadow visibility.', '%'),
+      P.num('angle', 'Angle', 135, -180, 180, 1, 'Direction of inner light source.', '°'),
+      P.num('distance', 'Distance', 16, 0, 80, 1, 'Inward offset depth.', 'px'),
+      P.num('size', 'Size', 22, 2, 90, 1, 'Feather spread inside edges.', 'px'),
+      P.num('choke', 'Choke', 20, 0, 90, 1, 'Hardens inner shadow edge falloff.', '%'),
+      P.color('color', 'Shadow Color', '#000000', 'Inner shadow tint color.'),
+    ],
+    ['After Effects Style', '3D Effects']
   ),
 
   // ================= H. RETRO & VHS =================
@@ -1655,14 +1887,30 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'vhs',
     'VHS',
     'VHS',
-    'Authentic 1990s VHS tape playback with chroma smear, scanlines, noise, and tracking jitter.',
+    'Authentic 1990s VHS tape playback with tracking noise, color bleed, jitter, and tape wear.',
     [
-      P.num('intensity', 'VHS Wear', 60, 0, 100, 1, 'Overall tape degradation.', '%'),
-      P.num('chromaShift', 'Chroma Bleed', 8, 0, 30, 1, 'Horizontal analog color lag.', 'px'),
+      P.num('trackingNoise', 'Tracking Noise', 45, 0, 100, 1, 'Scrolling analog static bar intensity.', '%'),
+      P.num('chromaShift', 'Color Bleed', 8, 0, 30, 1, 'Horizontal analog color lag.', 'px'),
+      P.num('jitter', 'Jitter', 35, 0, 100, 1, 'Horizontal line sync wobble.', '%'),
+      P.num('intensity', 'Tape Wear', 60, 0, 100, 1, 'Overall VHS magnetic tape degradation.', '%'),
       P.num('scanlines', 'Scanline Strength', 35, 0, 90, 1, 'CRT horizontal line contrast.', '%'),
       P.bool('dateStamp', 'Show Date Stamp', true, 'Overlays classic camcorder OSD timestamp.'),
     ],
     ['CapCut Style', 'Retro'],
+    true
+  ),
+  def(
+    'film-burn',
+    'Film Burn',
+    'Retro',
+    'Fiery orange-amber celluloid light burn and dark frame edge vignette.',
+    [
+      P.num('intensity', 'Intensity', 70, 0, 100, 1, 'Overall burn brightness and flare mix.', '%'),
+      P.num('speed', 'Speed', 1.4, 0, 6, 0.1, 'Animated sweep speed of film burn.', 'x'),
+      P.color('burnColor', 'Burn Color', '#f97316', 'Dominant amber/red burn hue.'),
+      P.num('vignette', 'Vignette', 45, 0, 100, 1, 'Darkened outer border framing the burn.', '%'),
+    ],
+    ['Retro', 'Film', 'CapCut Style'],
     true
   ),
   def(
@@ -1708,10 +1956,10 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Film',
     'Organic photographic silver-halide grain texture.',
     [
-      P.num('amount', 'Amount', 28, 0, 100, 1, 'Grain visibility.', '%'),
       P.num('grainSize', 'Grain Size', 1.5, 1, 5, 0.5, 'Pixel clump size.', 'px'),
-      P.num('roughness', 'Roughness', 65, 10, 100, 1, 'Contrast of grain speckles.', '%'),
-      P.bool('monochrome', 'Monochrome Grain', true, 'Grayscale luminance grain vs colored chroma noise.'),
+      P.num('amount', 'Intensity', 28, 0, 100, 1, 'Grain visibility.', '%'),
+      P.num('softness', 'Softness', 35, 0, 100, 1, 'Softens harsh grain edges.', '%'),
+      P.bool('monochrome', 'Monochrome', true, 'Grayscale luminance grain vs colored chroma noise.'),
       P.bool('animated', 'Animate Grain', true, 'Regenerates grain pattern each frame.'),
     ],
     ['Cinematic', 'After Effects Style', 'Film'],
@@ -1804,10 +2052,12 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'scanlines',
     'Scanlines',
     'Retro',
-    'Crisp horizontal television raster lines.',
+    'Crisp horizontal television raster lines with adjustable thickness and screen curvature.',
     [
-      P.num('spacing', 'Line Spacing', 4, 2, 16, 1, 'Pixel spacing between lines.', 'px'),
-      P.num('opacity', 'Line Opacity', 45, 0, 95, 1, 'Darkness of raster gaps.', '%'),
+      P.num('lineThickness', 'Line Thickness', 2, 1, 8, 1, 'Thickness of each dark raster line.', 'px'),
+      P.num('spacing', 'Spacing', 4, 2, 16, 1, 'Pixel spacing between scanlines.', 'px'),
+      P.num('opacity', 'Opacity', 45, 0, 95, 1, 'Darkness of raster gaps.', '%'),
+      P.num('curvature', 'Curvature', 0, 0, 60, 1, 'Simulates curved CRT monitor glass distortion.', '%'),
     ],
     ['Retro', 'CapCut Style']
   ),
@@ -1877,6 +2127,19 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
 
   // ================= I. TEXTURE & NOISE =================
   def(
+    'noise',
+    'Noise',
+    'Noise',
+    'Adds textured grain or colored sensor noise across the image.',
+    [
+      P.num('noiseAmount', 'Noise Amount', 26, 0, 100, 1, 'Intensity of noise overlay.', '%'),
+      P.num('colorNoise', 'Color Noise', 35, 0, 100, 1, '0% = monochrome luminance grain; 100% = RGB chroma noise.', '%'),
+      P.bool('animateNoise', 'Animate Noise', true, 'Regenerates random noise seed every frame.'),
+    ],
+    ['After Effects Style', 'CapCut Style'],
+    true
+  ),
+  def(
     'gaussian-noise',
     'Gaussian Noise',
     'Noise',
@@ -1906,10 +2169,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'mosaic',
     'Mosaic',
     'Texture',
-    'Divides the image into solid-colored rectangular tiles.',
+    'Turns the image into clean rectangular color tiles with adjustable sharpness.',
     [
-      P.num('blockWidth', 'Horizontal Block', 16, 2, 120, 2, 'Tile width in pixels.', 'px'),
-      P.num('blockHeight', 'Vertical Block', 16, 2, 120, 2, 'Tile height in pixels.', 'px'),
+      P.num('blockWidth', 'Tile Width', 16, 2, 120, 2, 'Tile width in pixels.', 'px'),
+      P.num('blockHeight', 'Tile Height', 16, 2, 120, 2, 'Tile height in pixels.', 'px'),
+      P.num('sharpness', 'Sharpness', 100, 0, 100, 1, 'Controls crisp tile edges vs soft tile blending.', '%'),
     ],
     ['After Effects Style', 'CapCut Style']
   ),
@@ -1917,18 +2181,31 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'pixelate',
     'Pixelate',
     'Stylize',
-    'Square retro pixel reduction.',
-    [P.num('pixelSize', 'Pixel Size', 12, 2, 80, 1, 'Size of square pixels.', 'px')],
+    'Turns areas into square, circle, or diamond retro pixel blocks.',
+    [
+      P.num('pixelSize', 'Pixel Size', 12, 2, 80, 1, 'Size of pixel blocks.', 'px'),
+      P.select('shape', 'Pixel Shape', 'square', [
+        { label: 'Square Blocks', value: 'square' },
+        { label: 'Circle Dots', value: 'circle' },
+        { label: 'Diamond Tiles', value: 'diamond' },
+      ], 'Geometric shape used for each quantized pixel cell.'),
+    ],
     ['CapCut Style', 'Alight Motion Style']
   ),
   def(
     'halftone',
     'Halftone',
     'Texture',
-    'Classic print newspaper dot-matrix screening.',
+    'Classic print newspaper dot-matrix screening with screen angle and contrast.',
     [
-      P.num('dotSize', 'Grid Size', 8, 4, 28, 1, 'Spacing of halftone dot grid.', 'px'),
-      P.bool('color', 'Color CMYK Dots', false, 'Preserve color dots vs black ink on white.'),
+      P.num('dotSize', 'Dot Size', 8, 4, 28, 1, 'Spacing of halftone dot grid.', 'px'),
+      P.num('angle', 'Screen Angle', 45, 0, 90, 1, 'Rotation angle of the halftone dot matrix.', '°'),
+      P.num('contrast', 'Contrast', 100, 20, 200, 2, 'Dot density contrast.', '%'),
+      P.select('colorMode', 'Color Mode', 'monochrome', [
+        { label: 'Monochrome Ink', value: 'monochrome' },
+        { label: 'Color Print Dots', value: 'color' },
+      ], 'Renders black ink dots on paper or colored halftone dots.'),
+      P.bool('color', 'Color CMYK Dots', false, 'Legacy toggle for color halftone dots.'),
     ],
     ['Artistic', 'After Effects Style']
   ),
@@ -1960,6 +2237,7 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'Reduces continuous tonal gradients into flat graphic color bands.',
     [
       P.num('levels', 'Color Levels', 5, 2, 32, 1, 'Number of tonal steps per RGB channel.'),
+      P.num('smoothness', 'Smoothness', 0, 0, 100, 1, 'Softens hard posterization boundaries.', '%'),
     ],
     ['After Effects Style', 'Stylize']
   ),
@@ -1967,9 +2245,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'emboss',
     'Emboss',
     'Texture',
-    '3D bas-relief directional convolution carving edges into stone/metal relief.',
+    'Creates a 3D raised/stamped surface relief along an adjustable light direction.',
     [
-      P.num('depth', 'Relief Depth', 100, 10, 250, 5, 'Height of embossed edges.', '%'),
+      P.num('direction', 'Direction', 135, -180, 180, 5, 'Angle of directional relief light.', '°'),
+      P.num('height', 'Height', 2, 1, 6, 1, 'Kernel bevel distance in pixels.', 'px'),
+      P.num('depth', 'Amount', 100, 10, 250, 5, 'Relief depth contrast.', '%'),
       P.num('mix', 'Blend Mix', 85, 0, 100, 1, 'Mix with original color.', '%'),
     ],
     ['After Effects Style']
@@ -1978,9 +2258,15 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'edge-detection',
     'Edge Detection',
     'Stylize',
-    'Sobel gradient operator isolating sharp contours.',
+    'Highlights image outlines using Sobel edge gradients.',
     [
-      P.num('sensitivity', 'Edge Sensitivity', 120, 20, 300, 5, 'Multiplier on gradient magnitude.', '%'),
+      P.num('threshold', 'Threshold', 20, 0, 180, 2, 'Suppresses faint edges below this threshold.'),
+      P.num('sensitivity', 'Edge Brightness', 120, 20, 300, 5, 'Multiplier on gradient magnitude.', '%'),
+      P.select('colorMode', 'Color Mode', 'grayscale', [
+        { label: 'Grayscale Edges', value: 'grayscale' },
+        { label: 'Colored Edges', value: 'color' },
+        { label: 'Neon Cyan Edges', value: 'neon' },
+      ], 'Controls edge line coloring.'),
       P.bool('invert', 'Invert (Sketch)', false, 'Dark lines on white background.'),
     ],
     ['After Effects Style']
@@ -1989,9 +2275,25 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'sharpen',
     'Sharpen',
     'Texture',
-    'Convolution high-pass kernel increasing micro-edge crispness.',
-    [P.num('amount', 'Sharpen Amount', 45, 0, 150, 1, 'Strength of edge enhancement.', '%')],
+    'Enhances edge clarity with adjustable amount, radius, and detail threshold.',
+    [
+      P.num('amount', 'Amount', 45, 0, 150, 1, 'Strength of edge enhancement.', '%'),
+      P.num('radius', 'Radius', 1.5, 1, 4, 0.5, 'Neighborhood sampling radius.', 'px'),
+      P.num('threshold', 'Threshold', 0, 0, 60, 1, 'Ignores subtle noise below this threshold.'),
+    ],
     ['After Effects Style', 'CapCut Style']
+  ),
+  def(
+    'sharpen-details',
+    'Sharpen Details',
+    'Stylize',
+    'Increases micro-contrast, fine surface texture, and edge clarity without harsh halos.',
+    [
+      P.num('detailStrength', 'Detail Strength', 65, 0, 150, 1, 'Micro-texture enhancement power.', '%'),
+      P.num('clarity', 'Clarity', 35, 0, 100, 1, 'Boosts midtone local contrast.', '%'),
+      P.num('radius', 'Radius', 2, 1, 6, 0.5, 'Spatial radius of detail extraction.', 'px'),
+    ],
+    ['After Effects Style', 'Cinematic']
   ),
   def(
     'unsharp-mask',
@@ -2010,10 +2312,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'cartoon',
     'Cartoon',
     'Stylize',
-    'Posterized cel-shading combined with bold dark Sobel ink outlines.',
+    'Applies posterized cel-shading and bold cartoon outlines.',
     [
-      P.num('colorLevels', 'Cel Bands', 6, 3, 16, 1, 'Flat color quantization levels.'),
-      P.num('edgeStrength', 'Ink Outlines', 75, 0, 100, 1, 'Thickness/darkness of cartoon lines.', '%'),
+      P.num('edgeThickness', 'Edge Thickness', 1.5, 1, 4, 0.5, 'Stroke width of ink contours.', 'px'),
+      P.num('colorLevels', 'Color Levels', 6, 3, 16, 1, 'Flat cel-shaded color bands.'),
+      P.num('edgeStrength', 'Shading & Ink', 75, 0, 100, 1, 'Contrast of cartoon outlines and shading.', '%'),
     ],
     ['CapCut Style', 'Stylize']
   ),
@@ -2021,9 +2324,12 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'sketch',
     'Sketch',
     'Artistic',
-    'Graphite pencil contour drawing on light paper.',
+    'Turns the image into a graphite pencil sketch on adjustable paper.',
     [
-      P.num('detail', 'Line Detail', 110, 20, 250, 5, 'Edge sensitivity.', '%'),
+      P.num('detail', 'Line Detail', 110, 20, 250, 5, 'Line crispness and detail density.', '%'),
+      P.num('sensitivity', 'Sensitivity', 100, 20, 250, 5, 'Edge detection threshold gain.', '%'),
+      P.num('backgroundBrightness', 'Background Brightness', 96, 40, 100, 1, 'Paper brightness behind pencil strokes.', '%'),
+      P.bool('invert', 'Invert (White on Black)', false, 'Draws bright chalk strokes on dark paper.'),
     ],
     ['Artistic', 'CapCut Style']
   ),
@@ -2042,10 +2348,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'oil-painting',
     'Oil Painting',
     'Artistic',
-    'Simplified color-region painterly brushstrokes.',
+    'Creates painted brushstrokes across simplified color regions.',
     [
-      P.num('brushSize', 'Brush Size', 4, 2, 10, 1, 'Radius of oil paint regions.', 'px'),
-      P.num('levels', 'Pigment Richness', 12, 4, 32, 1, 'Quantized pigment steps.'),
+      P.num('brushSize', 'Brush Size', 4, 2, 10, 1, 'Radius of oil paint brushstrokes.', 'px'),
+      P.num('levels', 'Detail Level', 12, 4, 32, 1, 'Quantized pigment steps.'),
+      P.num('strokeContrast', 'Stroke Contrast', 60, 0, 100, 1, 'Accentuates impasto brush edge contrast.', '%'),
     ],
     ['Artistic']
   ),
@@ -2053,9 +2360,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'watercolor',
     'Watercolor',
     'Artistic',
-    'Soft pigment bleed with paper texture and delicate contour edges.',
+    'Softens edges and washes colors with wet pigment spread and dark edge pooling.',
     [
-      P.num('bleed', 'Pigment Bleed', 55, 0, 100, 1, 'Soft wash blend.', '%'),
+      P.num('bleed', 'Wetness', 55, 0, 100, 1, 'Soft wet watercolor wash blend.', '%'),
+      P.num('pigmentSpread', 'Pigment Spread', 4, 1, 8, 1, 'Brush pigment bleed radius.', 'px'),
+      P.num('edgeDarkness', 'Edge Darkness', 35, 0, 100, 1, 'Darkens pigment edges along contours.', '%'),
       P.num('saturation', 'Color Wash', 25, -50, 80, 1, 'Pigment vibrancy.', '%'),
     ],
     ['Artistic']
@@ -2087,24 +2396,39 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'threshold',
     'Threshold',
     'Stylize',
-    'Converts the image into stark pure black and pure white.',
-    [P.num('cutoff', 'Threshold', 128, 1, 254, 1, 'Luminance cutoff point.')],
+    'Converts the image to high-contrast black and white with optional edge smoothness.',
+    [
+      P.num('cutoff', 'Threshold Level', 128, 1, 254, 1, 'Luminance cutoff point.'),
+      P.num('smoothness', 'Smoothness', 0, 0, 80, 1, 'Softens transition around threshold cutoff.', '%'),
+    ],
     ['After Effects Style']
   ),
   def(
     'invert',
     'Invert',
     'Stylize',
-    'Photographic negative color inversion.',
-    [P.num('mix', 'Invert Mix', 100, 0, 100, 1, 'Blend amount of negative colors.', '%')],
+    'Inverts all or selected color channels.',
+    [
+      P.select('channels', 'Channels', 'all', [
+        { label: 'All RGB Channels', value: 'all' },
+        { label: 'Red Only', value: 'red' },
+        { label: 'Green Only', value: 'green' },
+        { label: 'Blue Only', value: 'blue' },
+        { label: 'Luminance Only', value: 'luminance' },
+      ], 'Selects which color channels are inverted.'),
+      P.num('mix', 'Blend', 100, 0, 100, 1, 'Blend amount of inverted colors.', '%'),
+    ],
     ['After Effects Style', 'CapCut Style']
   ),
   def(
     'solarize',
     'Solarize',
     'Stylize',
-    'Sabattier darkroom effect inverting tones above a luminance threshold.',
-    [P.num('threshold', 'Solarize Threshold', 128, 10, 245, 1, 'Point where tonal curve reverses.')],
+    'Blends normal and inverted tones above a threshold for Sabattier darkroom contrast.',
+    [
+      P.num('threshold', 'Threshold', 128, 10, 245, 1, 'Point where tonal curve reverses.'),
+      P.num('blend', 'Blend', 100, 0, 100, 1, 'Opacity mix of solarized tone reversal.', '%'),
+    ],
     ['After Effects Style']
   ),
   def(
@@ -2193,12 +2517,16 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     '3d-transform',
     '3D Transform',
     '3D Effects',
-    'Full 3D position Z-depth and orientation controls.',
+    'Rotates and positions the clip in 3D perspective space with full X/Y/Z control.',
     [
-      P.num('rotateX', 'Tilt X', 0, -180, 180, 1, '3D X-axis angle.', '°'),
-      P.num('rotateY', 'Turn Y', 18, -180, 180, 1, '3D Y-axis angle.', '°'),
-      P.num('positionZ', 'Depth Z', 0, -400, 400, 5, 'Moves layer closer or farther from 3D camera.'),
-      P.num('perspective', 'Camera FOV', 45, 15, 110, 1, 'Lens perspective angle.', '°'),
+      P.num('positionX', 'Position X', 0, -400, 400, 4, 'Horizontal 3D position offset.', 'px'),
+      P.num('positionY', 'Position Y', 0, -400, 400, 4, 'Vertical 3D position offset.', 'px'),
+      P.num('positionZ', 'Position Z', 0, -400, 400, 5, 'Moves layer closer or farther from 3D camera.'),
+      P.num('rotateX', 'Rotation X', 0, -180, 180, 1, '3D X-axis pitch angle.', '°'),
+      P.num('rotateY', 'Rotation Y', 18, -180, 180, 1, '3D Y-axis yaw angle.', '°'),
+      P.num('rotateZ', 'Rotation Z', 0, -180, 180, 1, 'In-plane 3D roll angle.', '°'),
+      P.num('scale', 'Scale', 100, 20, 250, 1, '3D layer scale percentage.', '%'),
+      P.num('perspective', 'Perspective FOV', 45, 15, 110, 1, 'Camera field of view angle.', '°'),
     ],
     ['After Effects Style', 'Alight Motion Style']
   ),
@@ -2206,12 +2534,27 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'depth-of-field',
     'Depth of Field',
     '3D Effects',
-    'Simulates shallow 3D lens focal plane blur across upper/lower depth planes.',
+    'Simulates shallow 3D lens focal plane blur with aperture bokeh highlights.',
     [
-      P.num('blurAmount', 'Aperture Blur', 16, 0, 50, 1, 'Out-of-focus blur strength.', 'px'),
-      P.num('focusPlane', 'Focal Plane', 50, 0, 100, 1, 'In-focus plane position.', '%'),
+      P.num('focusPlane', 'Focus Distance', 50, 0, 100, 1, 'In-focus focal plane position.', '%'),
+      P.num('aperture', 'Aperture', 30, 5, 100, 1, 'Width of sharp focal zone; wider = shallower DOF.', '%'),
+      P.num('blurAmount', 'Blur Strength', 16, 0, 50, 1, 'Out-of-focus background blur strength.', 'px'),
+      P.num('highlightBokeh', 'Highlight Bokeh', 35, 0, 100, 1, 'Specular bokeh glow in blurred areas.', '%'),
     ],
     ['Cinematic', '3D Effects']
+  ),
+  def(
+    'reflection',
+    'Reflection',
+    '3D Effects',
+    'Creates a vertical mirror reflection beneath the clip with gradient fade and blur.',
+    [
+      P.num('opacity', 'Opacity', 48, 0, 100, 1, 'Brightness opacity of reflected image.', '%'),
+      P.num('fadeDistance', 'Fade Distance', 42, 10, 90, 1, 'Vertical height over which reflection fades out.', '%'),
+      P.num('reflectionOffset', 'Reflection Offset', 0, -60, 80, 1, 'Vertical gap between bottom edge and reflection.', 'px'),
+      P.num('blur', 'Blur', 4, 0, 30, 0.5, 'Softens reflected floor image.', 'px'),
+    ],
+    ['3D Effects', 'After Effects Style']
   ),
 
   // ================= M. KEYING & MASKING =================
@@ -2397,9 +2740,11 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     'strobe',
     'Strobe',
     'Time Effects',
-    'Stepped posterize-time / flash strobe rhythm.',
+    'Flashes frame brightness or color rhythmically at a selectable frequency.',
     [
-      P.num('rate', 'Strobe Rate', 8, 1, 30, 1, 'Flashes per second.', 'Hz'),
+      P.num('rate', 'Frequency', 8, 1, 30, 1, 'Flashes per second.', 'Hz'),
+      P.num('intensity', 'Intensity', 65, 0, 100, 1, 'Opacity and brightness of each strobe flash.', '%'),
+      P.color('flashColor', 'Flash Color', '#ffffff', 'Color flashed during active strobe pulse.'),
       P.num('duty', 'Flash Ratio', 35, 10, 90, 5, 'Percentage of cycle lit.', '%'),
     ],
     ['After Effects Style', 'CapCut Style'],
@@ -2414,6 +2759,24 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
       P.num('targetFps', 'Target FPS', 12, 1, 30, 1, 'Quantized frame rate.', 'fps'),
     ],
     ['After Effects Style', 'Time Effects']
+  ),
+  def(
+    'time-displacement',
+    'Time Displacement',
+    'Time Effects',
+    'Offsets horizontal or radial image bands across progressive time phases for surreal temporal slicing.',
+    [
+      P.num('maxOffset', 'Time Offset', 35, 0, 100, 1, 'Maximum temporal slice displacement strength across bands.', '%'),
+      P.num('bands', 'Slice Frequency', 10, 2, 40, 1, 'Number of horizontal or radial temporal displacement bands.'),
+      P.select('pattern', 'Displacement Map', 'horizontal-wave', [
+        { label: 'Horizontal Wave', value: 'horizontal-wave' },
+        { label: 'Vertical Scan', value: 'vertical-scan' },
+        { label: 'Radial Ripple', value: 'radial-ripple' },
+      ], 'Pattern controlling how time phase offsets vary across the frame.'),
+      P.num('speed', 'Phase Speed', 2.0, 0, 8, 0.1, 'Speed at which temporal bands sweep through time.', 'x'),
+    ],
+    ['After Effects Style', 'Time Effects'],
+    true
   ),
   def(
     'audio-reactive-pulse',
@@ -2442,13 +2805,23 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
   def(
     'bevel-emboss',
     'Bevel and Emboss',
-    'Outline',
-    'Adds sculpted highlight and shadow bevels along frame or layer edges.',
+    '3D Effects',
+    'Adds sculpted 3D highlight and shadow edges for tactile embossed depth.',
     [
-      P.num('size', 'Bevel Width', 10, 2, 40, 1, 'Thickness of edge bevel.', 'px'),
-      P.num('intensity', 'Intensity', 70, 0, 100, 1, 'Highlight/shadow strength.', '%'),
+      P.select('style', 'Style', 'inner-bevel', [
+        { label: 'Inner Bevel', value: 'inner-bevel' },
+        { label: 'Outer Bevel', value: 'outer-bevel' },
+        { label: 'Emboss', value: 'emboss' },
+      ], 'Bevel edge placement style.'),
+      P.num('depth', 'Depth', 100, 10, 250, 5, 'Bevel relief contrast.', '%'),
+      P.num('direction', 'Direction', 135, -180, 180, 5, 'Light angle illuminating the bevel.', '°'),
+      P.num('size', 'Size', 12, 2, 45, 1, 'Thickness of edge bevel.', 'px'),
+      P.num('softness', 'Softness', 35, 0, 100, 1, 'Feathers bevel highlight and shadow transition.', '%'),
+      P.color('highlightColor', 'Highlight Color', '#ffffff', 'Lit edge highlight tint.'),
+      P.color('shadowColor', 'Shadow Color', '#000000', 'Shaded edge shadow tint.'),
+      P.num('intensity', 'Intensity', 75, 0, 100, 1, 'Overall bevel visibility.', '%'),
     ],
-    ['After Effects Style']
+    ['After Effects Style', '3D Effects']
   ),
   def(
     'stroke-outline',

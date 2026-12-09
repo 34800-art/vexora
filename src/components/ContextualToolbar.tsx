@@ -15,6 +15,7 @@ import {
   Gauge,
   HelpCircle,
   Layers,
+  Lock,
   Maximize2,
   Move,
   Music,
@@ -38,7 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { useVexora } from '../state/useVexoraStore';
-import { TRANSITION_CATALOG } from '../transitions/transitionRegistry';
+import { TRANSITION_CATALOG, getTransitionDefinition } from '../transitions/transitionRegistry';
 import { BlendMode, Clip, EasingType, MaskShapeType, TextAnimationPreset } from '../types/vexora';
 import { BLEND_MODE_CATALOG, getBlendModeDescription } from '../utils/blendModes';
 import { createDefaultAdjust, createDefaultBorderShadow } from '../utils/defaults';
@@ -162,6 +163,8 @@ export const ContextualToolbar: React.FC<{
     addProceduralClip,
     importFiles,
     notify,
+    premiumStatus,
+    ensurePremiumAccess,
   } = useVexora();
 
   const [drawer, setDrawer] = useState<DrawerId>(null);
@@ -337,6 +340,8 @@ export const ContextualToolbar: React.FC<{
         onClick: () => {
           const cfg = clip.transitionConfig || clip.transitionClip || clip.transitionIn;
           if (!cfg) return;
+          const def = getTransitionDefinition(cfg.transitionId);
+          if (def?.isPremium && !ensurePremiumAccess(`Transition: ${def.name}`)) return;
           project.clips
             .filter((c) => c.kind === 'video')
             .forEach((vc) => {
@@ -1828,22 +1833,29 @@ export const ContextualToolbar: React.FC<{
 
           {drawer === 'transPicker' && (
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {TRANSITION_CATALOG.map((tr) => (
-                <button
-                  key={tr.id}
-                  onClick={() => updateClip(clip.id, (c) => ({
-                    ...c,
-                    name: tr.name,
-                    transitionConfig: {
-                      ...(c.transitionConfig || { duration: c.duration, direction: 'left', intensity: 1, easing: 'ease-in-out' }),
-                      transitionId: tr.id,
-                    },
-                  }))}
-                  className="px-2.5 py-1 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface)] hover:border-violet-500 whitespace-nowrap"
-                >
-                  {tr.name}
-                </button>
-              ))}
+              {TRANSITION_CATALOG.map((tr) => {
+                const locked = Boolean(tr.isPremium && !premiumStatus.unlocked);
+                return (
+                  <button
+                    key={tr.id}
+                    onClick={() => {
+                      if (tr.isPremium && !ensurePremiumAccess(`Transition: ${tr.name}`)) return;
+                      updateClip(clip.id, (c) => ({
+                        ...c,
+                        name: tr.name,
+                        transitionConfig: {
+                          ...(c.transitionConfig || { duration: c.duration, direction: 'left', intensity: 1, easing: 'ease-in-out' }),
+                          transitionId: tr.id,
+                        },
+                      }));
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface)] hover:border-violet-500 whitespace-nowrap inline-flex items-center gap-1"
+                  >
+                    {locked && <Lock className="w-3 h-3 text-amber-400" />}
+                    <span>{tr.name}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
 

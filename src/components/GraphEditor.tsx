@@ -1,6 +1,12 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
+  Copy,
+  Diamond,
   Gauge,
   HelpCircle,
   Maximize2,
@@ -11,66 +17,89 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useVexora } from '../state/useVexoraStore';
-import { Clip, EasingType, Keyframe } from '../types/vexora';
+import { BezierControlPoints, Clip, EasingType, Keyframe } from '../types/vexora';
 import {
   EASING_DEFINITIONS,
   KEYFRAME_PRESETS,
+  defaultBezierForEasing,
   evaluateKeyframes,
   getKeyframePropertyLabel,
 } from '../utils/keyframes';
-import { clamp } from '../utils/math';
+import { clamp, generateId } from '../utils/math';
 
 const CURVE_COLORS = ['#8b5cf6', '#38bdf8', '#10b981', '#f59e0b', '#f43f5e', '#ec4899'];
 
+const QUICK_BEZIER_PRESETS: { label: string; easing: EasingType; bezier: BezierControlPoints }[] = [
+  { label: 'Linear', easing: 'linear', bezier: { x1: 0, y1: 0, x2: 1, y2: 1 } },
+  { label: 'Ease In', easing: 'ease-in', bezier: { x1: 0.42, y1: 0, x2: 1, y2: 1 } },
+  { label: 'Ease Out', easing: 'ease-out', bezier: { x1: 0, y1: 0, x2: 0.58, y2: 1 } },
+  { label: 'Smooth S', easing: 'ease-in-out', bezier: { x1: 0.42, y1: 0, x2: 0.58, y2: 1 } },
+  { label: 'Snappy', easing: 'bezier', bezier: { x1: 0.16, y1: 1, x2: 0.3, y2: 1 } },
+  { label: 'Overshoot', easing: 'bezier', bezier: { x1: 0.22, y1: 1.35, x2: 0.36, y2: 1 } },
+];
+
 export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
-  const { updateClip, deleteKeyframeFromClip, setCurrentTime, applyAnimationPreset, notify } = useVexora();
+  const {
+    project,
+    currentTime,
+    subscribePlayhead,
+    getPlayheadTime,
+    setCurrentTime,
+    updateClip,
+    pushUndoSnapshot,
+    addOrUpdateKeyframe,
+    deleteKeyframeFromClip,
+    duplicateKeyframes,
+    deleteKeyframesBatch,
+    jumpToAdjacentKeyframe,
+    applyAnimationPreset,
+    selectedKeyframeIds,
+    setSelectedKeyframeIds,
+    toggleSelectKeyframe,
+    copyPropertyKeyframes,
+    pastePropertyKeyframes,
+    hasCopiedPropertyKeyframes,
+    notify,
+  } = useVexora();
+
   const propKeys = useMemo(
     () => Object.keys(clip.keyframes).filter((k) => (clip.keyframes[k] || []).length > 0),
     [clip.keyframes]
   );
 
   const [activeProp, setActiveProp] = useState<string>(propKeys[0] || '');
-  const [selectedKfId, setSelectedKfId] = useState<string | null>(null);
   const [graphMode, setGraphMode] = useState<'value' | 'speed'>('value');
   const [showAllCurves, setShowAllCurves] = useState(false);
   const [zoomX, setZoomX] = useState(1);
   const [panSec, setPanSec] = useState(0);
   const [showBeginnerGuide, setShowBeginnerGuide] = useState(false);
+  const [marqueeBox, setMarqueeBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const playheadLineRef = useRef<SVGLineElement | null>(null);
+  const projectLatestRef = useRef(project);
+  projectLatestRef.current = project;
 
   const effectiveProp = propKeys.includes(activeProp) ? activeProp : propKeys[0] || '';
-  const keyframes = useMemo(
-    () => [...(clip.keyframes[effectiveProp] || [])].sort((a, b) => a.time - b.time),
-    [clip.keyframes, effectiveProp]
+  const keyframes = useMemo(() => {
+    const arr = clip.keyframes[effectiveProp] || [];
+    for (let i = 1; i < arr.length; i++) {
+      if (arr[i].time < arr[i - 1].time) {
+        return [...arr].sort((a, b) => a.time - b.time);
+      }
+    }
+    return arr;
+  }, [clip.keyframes, effectiveProp]);
+
+  const selectedInProp = useMemo(
+    () => keyframes.filter((k) => selectedKeyframeIds.includes(k.id)),
+    [keyframes, selectedKeyframeIds]
   );
 
-  const selectedKf: Keyframe | undefined =
-    keyframes.find((k) => k.id === selectedKfId) || keyframes[0];
-
+  const selectedKf: Keyframe | undefined = selectedInProp[0] || keyframes[0];
   const selectedKfIdx = selectedKf ? keyframes.findIndex((k) => k.id === selectedKf.id) : -1;
-  const nextKfAfterSelected = selectedKfIdx >= 0 && selectedKfIdx < keyframes.length - 1 ? keyframes[selectedKfIdx + 1] : undefined;
-
-  if (propKeys.length === 0) {
-    return (
-      <div className="p-4 text-center space-y-2.5 bg-[var(--vx-surface)] border-t border-[var(--vx-border)]">
-        <div className="text-xs text-[var(--vx-text-muted)]">
-          No keyframes on <strong>"{clip.name}"</strong> yet. Click any diamond keyframe toggle or apply an animation preset below to inspect curves.
-        </div>
-        <div className="flex flex-wrap items-center justify-center gap-1.5">
-          {KEYFRAME_PRESETS.slice(0, 6).map((p) => (
-            <button
-              key={p.id}
-              onClick={() => applyAnimationPreset(clip.id, p.id)}
-              className="px-2.5 py-1 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-violet-500 text-[11px] font-semibold"
-            >
-              + {p.name}
-            </button>
-          ))}
-        </div>
-      </div>
-    );
-  }
+  const nextKfAfterSelected =
+    selectedKfIdx >= 0 && selectedKfIdx < keyframes.length - 1 ? keyframes[selectedKfIdx + 1] : undefined;
 
   const totalDur = Math.max(0.2, clip.duration);
   const viewSpanSec = totalDur / Math.max(0.5, zoomX);
@@ -78,12 +107,14 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
   const viewEndSec = viewStartSec + viewSpanSec;
 
   const w = 580;
-  const h = 164;
+  const h = 168;
   const pad = 20;
 
-  const curvesToRender = showAllCurves ? propKeys : [effectiveProp];
+  const curvesToRender = useMemo(
+    () => (showAllCurves ? propKeys : effectiveProp ? [effectiveProp] : []),
+    [showAllCurves, propKeys, effectiveProp]
+  );
 
-  // Sample values or speeds across curves to calculate clean Y bounds
   const sampledCurves = useMemo(() => {
     const out: {
       prop: string;
@@ -92,10 +123,11 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
       samples: { t: number; v: number }[];
     }[] = [];
 
-    const steps = 80;
+    const steps = 76;
     curvesToRender.forEach((prop, idx) => {
-      const kfs = [...(clip.keyframes[prop] || [])].sort((a, b) => a.time - b.time);
-      if (kfs.length === 0) return;
+      const raw = clip.keyframes[prop] || [];
+      if (raw.length === 0) return;
+      const kfs = raw;
       const samples: { t: number; v: number }[] = [];
       for (let i = 0; i <= steps; i++) {
         const t = viewStartSec + (i / steps) * viewSpanSec;
@@ -113,19 +145,68 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
     return out;
   }, [clip.keyframes, curvesToRender, graphMode, totalDur, viewStartSec, viewSpanSec]);
 
-  const allY = sampledCurves.flatMap((c) => c.samples.map((s) => s.v));
-  const rawMin = allY.length ? Math.min(...allY) : 0;
-  const rawMax = allY.length ? Math.max(...allY) : 1;
-  const margin = Math.max(0.1, (rawMax - rawMin) * 0.14);
-  const minY = graphMode === 'speed' ? 0 : rawMin - margin;
-  const maxY = rawMax + margin;
-  const spanY = Math.max(0.001, maxY - minY);
+  const { minY, maxY, spanY } = useMemo(() => {
+    let rawMin = Infinity;
+    let rawMax = -Infinity;
+    for (const c of sampledCurves) {
+      for (const s of c.samples) {
+        if (s.v < rawMin) rawMin = s.v;
+        if (s.v > rawMax) rawMax = s.v;
+      }
+    }
+    if (!Number.isFinite(rawMin) || !Number.isFinite(rawMax)) {
+      rawMin = 0;
+      rawMax = 1;
+    }
+    const margin = Math.max(0.1, (rawMax - rawMin) * 0.14);
+    const min = graphMode === 'speed' ? 0 : rawMin - margin;
+    const max = rawMax + margin;
+    return { minY: min, maxY: max, spanY: Math.max(0.001, max - min) };
+  }, [sampledCurves, graphMode]);
 
   const toX = (t: number) => pad + ((t - viewStartSec) / Math.max(0.001, viewSpanSec)) * (w - pad * 2);
   const toY = (v: number) => h - pad - ((v - minY) / spanY) * (h - pad * 2);
+
+  // Sync Graph playhead cursor smoothly at 60fps without React re-renders
+  useEffect(() => {
+    const updateLine = (globalTime: number) => {
+      const el = playheadLineRef.current;
+      if (!el) return;
+      const local = globalTime - clip.startTime;
+      const x = pad + ((local - viewStartSec) / Math.max(0.001, viewSpanSec)) * (w - pad * 2);
+      const visible = local >= viewStartSec && local <= viewEndSec;
+      el.setAttribute('x1', x.toFixed(1));
+      el.setAttribute('x2', x.toFixed(1));
+      el.setAttribute('opacity', visible ? '0.85' : '0');
+    };
+    updateLine(getPlayheadTime());
+    return subscribePlayhead(updateLine);
+  }, [subscribePlayhead, getPlayheadTime, clip.startTime, viewStartSec, viewSpanSec, viewEndSec]);
+
+  if (propKeys.length === 0) {
+    return (
+      <div className="p-4 text-center space-y-2.5 bg-[var(--vx-surface)] border-t border-[var(--vx-border)]">
+        <div className="text-xs text-[var(--vx-text-muted)]">
+          No keyframes on <strong>&ldquo;{clip.name}&rdquo;</strong> yet. Click any diamond keyframe toggle or apply an animation preset below to inspect curves.
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          {KEYFRAME_PRESETS.slice(0, 6).map((p) => (
+            <button
+              key={p.id}
+              onClick={() => applyAnimationPreset(clip.id, p.id)}
+              className="px-2.5 py-1 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-violet-500 text-[11px] font-semibold"
+            >
+              + {p.name}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   const fromSvgClient = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
-    if (!svg) return { t: viewStartSec, v: 0, nx: 0, ny: 0 };
+    if (!svg) return { t: viewStartSec, v: 0, sx: pad, sy: h / 2 };
     const rect = svg.getBoundingClientRect();
     const sx = ((clientX - rect.left) / Math.max(1, rect.width)) * w;
     const sy = ((clientY - rect.top) / Math.max(1, rect.height)) * h;
@@ -136,11 +217,40 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
 
   const startDragKeyframe = (e: React.PointerEvent, kf: Keyframe) => {
     e.stopPropagation();
-    setSelectedKfId(kf.id);
+    const multiKey = e.shiftKey || e.ctrlKey || e.metaKey;
+    let activeSel = selectedKeyframeIds;
+    if (multiKey) {
+      toggleSelectKeyframe(kf.id, true);
+      activeSel = selectedKeyframeIds.includes(kf.id)
+        ? selectedKeyframeIds
+        : [...selectedKeyframeIds, kf.id];
+    } else if (!selectedKeyframeIds.includes(kf.id)) {
+      setSelectedKeyframeIds([kf.id]);
+      activeSel = [kf.id];
+    }
     setCurrentTime(clip.startTime + kf.time);
 
-    const onMove = (ev: PointerEvent) => {
-      const { t, v } = fromSvgClient(ev.clientX, ev.clientY);
+    const beforeSnapshot = projectLatestRef.current;
+    const startPt = fromSvgClient(e.clientX, e.clientY);
+    const initialMap = new Map(
+      keyframes.filter((k) => activeSel.includes(k.id)).map((k) => [k.id, { time: k.time, value: k.value }])
+    );
+    if (!initialMap.has(kf.id)) {
+      initialMap.set(kf.id, { time: kf.time, value: kf.value });
+    }
+
+    let moved = false;
+    let pendingEv: PointerEvent | null = null;
+    let rafId = 0;
+
+    const flush = () => {
+      rafId = 0;
+      if (!pendingEv) return;
+      const curPt = fromSvgClient(pendingEv.clientX, pendingEv.clientY);
+      const dt = curPt.t - startPt.t;
+      const dv = graphMode === 'value' ? curPt.v - startPt.v : 0;
+      if (Math.abs(dt) > 0.002 || Math.abs(dv) > 0.002) moved = true;
+
       updateClip(
         clip.id,
         (c) => ({
@@ -148,24 +258,40 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
           keyframes: {
             ...c.keyframes,
             [effectiveProp]: (c.keyframes[effectiveProp] || [])
-              .map((item) =>
-                item.id === kf.id
-                  ? {
-                      ...item,
-                      time: clamp(t, 0, c.duration),
-                      value: graphMode === 'value' ? Number(v.toFixed(2)) : item.value,
-                    }
-                  : item
-              )
+              .map((item) => {
+                const init = initialMap.get(item.id);
+                if (!init) return item;
+                return {
+                  ...item,
+                  time: clamp(Number((init.time + dt).toFixed(3)), 0, c.duration),
+                  value: graphMode === 'value' ? Number((init.value + dv).toFixed(2)) : item.value,
+                };
+              })
               .sort((a, b) => a.time - b.time),
           },
         }),
         false
       );
-      setCurrentTime(clip.startTime + clamp(t, 0, clip.duration));
+      const movedPrimary = initialMap.get(kf.id);
+      if (movedPrimary) {
+        setCurrentTime(clip.startTime + clamp(movedPrimary.time + dt, 0, clip.duration));
+      }
+      pendingEv = null;
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      pendingEv = ev;
+      if (!rafId) rafId = requestAnimationFrame(flush);
     };
 
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        flush();
+      }
+      if (moved && beforeSnapshot) {
+        pushUndoSnapshot(beforeSnapshot);
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -176,20 +302,27 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
   const startDragBezierHandle = (e: React.PointerEvent, handle: 'p1' | 'p2') => {
     e.stopPropagation();
     if (!selectedKf || !nextKfAfterSelected) return;
+    const beforeSnapshot = projectLatestRef.current;
     const k0 = selectedKf;
     const k1 = nextKfAfterSelected;
+    const baseBez = k0.bezier || defaultBezierForEasing(k0.easing);
+    let moved = false;
+    let pendingEv: PointerEvent | null = null;
+    let rafId = 0;
 
-    const onMove = (ev: PointerEvent) => {
-      const { t, v } = fromSvgClient(ev.clientX, ev.clientY);
+    const flush = () => {
+      rafId = 0;
+      if (!pendingEv) return;
+      moved = true;
+      const { t, v } = fromSvgClient(pendingEv.clientX, pendingEv.clientY);
       const dt = Math.max(0.01, k1.time - k0.time);
       const dv = k1.value - k0.value;
       const nx = clamp((t - k0.time) / dt, 0.01, 0.99);
-      const ny = Math.abs(dv) > 0.001 ? clamp((v - k0.value) / dv, -0.6, 1.6) : 0.5;
-      const prevBez = k0.bezier || { x1: 0.42, y1: 0, x2: 0.58, y2: 1 };
+      const ny = Math.abs(dv) > 0.001 ? clamp((v - k0.value) / dv, -0.75, 1.75) : 0.5;
       const nextBez =
         handle === 'p1'
-          ? { ...prevBez, x1: Number(nx.toFixed(2)), y1: Number(ny.toFixed(2)) }
-          : { ...prevBez, x2: Number(nx.toFixed(2)), y2: Number(ny.toFixed(2)) };
+          ? { ...baseBez, x1: Number(nx.toFixed(2)), y1: Number(ny.toFixed(2)) }
+          : { ...baseBez, x2: Number(nx.toFixed(2)), y2: Number(ny.toFixed(2)) };
 
       updateClip(
         clip.id,
@@ -204,9 +337,22 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
         }),
         false
       );
+      pendingEv = null;
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      pendingEv = ev;
+      if (!rafId) rafId = requestAnimationFrame(flush);
     };
 
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        flush();
+      }
+      if (moved && beforeSnapshot) {
+        pushUndoSnapshot(beforeSnapshot);
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -214,19 +360,79 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
     window.addEventListener('pointerup', onUp);
   };
 
-  const updateSelectedEasing = (easing: EasingType) => {
+  const handleSvgMarqueeStart = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return;
+    const start = fromSvgClient(e.clientX, e.clientY);
+    let current = start;
+    let dragging = false;
+
+    const onMove = (ev: PointerEvent) => {
+      current = fromSvgClient(ev.clientX, ev.clientY);
+      if (Math.hypot(current.sx - start.sx, current.sy - start.sy) > 4) {
+        dragging = true;
+        setMarqueeBox({
+          x1: Math.min(start.sx, current.sx),
+          y1: Math.min(start.sy, current.sy),
+          x2: Math.max(start.sx, current.sx),
+          y2: Math.max(start.sy, current.sy),
+        });
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (dragging) {
+        const minX = Math.min(start.sx, current.sx);
+        const maxX = Math.max(start.sx, current.sx);
+        const minBoxY = Math.min(start.sy, current.sy);
+        const maxBoxY = Math.max(start.sy, current.sy);
+        const hitIds = keyframes
+          .filter((kf) => {
+            const kx = toX(kf.time);
+            const ky = toY(kf.value);
+            return kx >= minX && kx <= maxX && ky >= minBoxY && ky <= maxBoxY;
+          })
+          .map((k) => k.id);
+        setSelectedKeyframeIds(hitIds);
+      } else {
+        setSelectedKeyframeIds([]);
+      }
+      setMarqueeBox(null);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const updateSelectedEasing = (easing: EasingType, customBezier?: BezierControlPoints) => {
     if (!selectedKf) return;
+    const targetIds = new Set(selectedInProp.length > 0 ? selectedInProp.map((k) => k.id) : [selectedKf.id]);
     updateClip(clip.id, (c) => ({
       ...c,
       keyframes: {
         ...c.keyframes,
         [effectiveProp]: (c.keyframes[effectiveProp] || []).map((k) =>
-          k.id === selectedKf.id
-            ? { ...k, easing, bezier: k.bezier || { x1: 0.42, y1: 0, x2: 0.58, y2: 1 } }
+          targetIds.has(k.id)
+            ? { ...k, easing, bezier: customBezier || k.bezier || defaultBezierForEasing(easing) }
             : k
         ),
       },
     }));
+  };
+
+  const handleAddKfAtPlayhead = () => {
+    const localT = clamp(getPlayheadTime() - clip.startTime, 0, clip.duration);
+    const val = evaluateKeyframes(keyframes, localT, keyframes[0]?.value ?? 0);
+    const newId = generateId('kf');
+    addOrUpdateKeyframe(clip.id, effectiveProp, {
+      id: newId,
+      time: Number(localT.toFixed(3)),
+      value: Number(val.toFixed(3)),
+      easing: 'ease-in-out',
+      bezier: defaultBezierForEasing('ease-in-out'),
+    });
+    setSelectedKeyframeIds([newId]);
   };
 
   const resetCurveToSmooth = () => {
@@ -246,21 +452,28 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
     notify(`Reset "${getKeyframePropertyLabel(effectiveProp)}" curve to smooth Ease In & Out.`, 'info');
   };
 
-  const currentBezier = selectedKf?.bezier || { x1: 0.42, y1: 0, x2: 0.58, y2: 1 };
+  const showBezierHandles =
+    Boolean(selectedKf && nextKfAfterSelected && graphMode === 'value' && selectedKf.easing !== 'hold');
+  const currentBezier = selectedKf ? (selectedKf.bezier || defaultBezierForEasing(selectedKf.easing)) : { x1: 0.42, y1: 0, x2: 0.58, y2: 1 };
   const p1Svg =
-    selectedKf && nextKfAfterSelected && graphMode === 'value'
+    showBezierHandles && selectedKf && nextKfAfterSelected
       ? {
           x: toX(selectedKf.time + currentBezier.x1 * (nextKfAfterSelected.time - selectedKf.time)),
           y: toY(selectedKf.value + currentBezier.y1 * (nextKfAfterSelected.value - selectedKf.value)),
         }
       : null;
   const p2Svg =
-    selectedKf && nextKfAfterSelected && graphMode === 'value'
+    showBezierHandles && selectedKf && nextKfAfterSelected
       ? {
           x: toX(selectedKf.time + currentBezier.x2 * (nextKfAfterSelected.time - selectedKf.time)),
           y: toY(selectedKf.value + currentBezier.y2 * (nextKfAfterSelected.value - selectedKf.value)),
         }
       : null;
+
+  const selectedItemsInProp = (selectedInProp.length > 0 ? selectedInProp : selectedKf ? [selectedKf] : []).map((k) => ({
+    propKey: effectiveProp,
+    kfId: k.id,
+  }));
 
   return (
     <div className="flex flex-col lg:flex-row gap-3 p-3 bg-[var(--vx-surface)] border-t border-[var(--vx-border)]">
@@ -275,7 +488,7 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
                 className={`px-2 py-1 rounded text-[11px] font-semibold whitespace-nowrap inline-flex items-center gap-1 ${
                   pk === effectiveProp
                     ? 'bg-violet-600 text-white'
-                    : 'bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)]'
+                    : 'bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)] hover:text-[var(--vx-text)]'
                 }`}
               >
                 <span
@@ -283,11 +496,53 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
                   style={{ backgroundColor: CURVE_COLORS[idx % CURVE_COLORS.length] }}
                 />
                 <span>{getKeyframePropertyLabel(pk)}</span>
+                <span className="text-[9px] opacity-70">({clip.keyframes[pk]?.length || 0})</span>
               </button>
             ))}
           </div>
 
           <div className="flex flex-wrap items-center gap-1 shrink-0">
+            <button
+              onClick={() => jumpToAdjacentKeyframe(clip.id, 'prev')}
+              title="Jump to Previous Keyframe"
+              className="p-1 rounded bg-[var(--vx-surface-2)] hover:text-white text-[var(--vx-text-muted)]"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={handleAddKfAtPlayhead}
+              title="Add Keyframe at Playhead"
+              className="px-1.5 py-1 rounded bg-[var(--vx-surface-2)] hover:bg-amber-500/20 text-amber-300 text-[10px] font-semibold inline-flex items-center gap-1"
+            >
+              <Diamond className="w-3 h-3" />
+              <span>+KF</span>
+            </button>
+            <button
+              onClick={() => jumpToAdjacentKeyframe(clip.id, 'next')}
+              title="Jump to Next Keyframe"
+              className="p-1 rounded bg-[var(--vx-surface-2)] hover:text-white text-[var(--vx-text-muted)]"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              onClick={() => effectiveProp && copyPropertyKeyframes(clip.id, effectiveProp)}
+              title="Copy this property's animation curve (paste onto any property or clip)"
+              className="px-1.5 py-1 rounded bg-[var(--vx-surface-2)] hover:text-white text-[var(--vx-text-muted)] text-[10px] inline-flex items-center gap-1"
+            >
+              <ClipboardCopy className="w-3 h-3" />
+              <span className="hidden sm:inline">Copy Curve</span>
+            </button>
+            <button
+              onClick={() => effectiveProp && pastePropertyKeyframes(clip.id, effectiveProp)}
+              disabled={!hasCopiedPropertyKeyframes}
+              title="Paste copied curve onto this property"
+              className="px-1.5 py-1 rounded bg-[var(--vx-surface-2)] hover:text-white disabled:opacity-40 text-[var(--vx-text-muted)] text-[10px] inline-flex items-center gap-1"
+            >
+              <ClipboardPaste className="w-3 h-3" />
+              <span className="hidden sm:inline">Paste Curve</span>
+            </button>
+
             {/* Value vs Speed Graph */}
             <button
               onClick={() => setGraphMode('value')}
@@ -331,14 +586,14 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
               <Maximize2 className="w-3 h-3" />
             </button>
             <button
-              onClick={() => setZoomX((z) => clamp(z * 1.35, 1, 6))}
+              onClick={() => setZoomX((z) => clamp(z * 1.35, 1, 8))}
               title="Zoom In Graph"
               className="p-1 rounded bg-[var(--vx-surface-2)] hover:text-white text-[var(--vx-text-muted)]"
             >
               <ZoomIn className="w-3 h-3" />
             </button>
             <button
-              onClick={() => setZoomX((z) => clamp(z / 1.35, 1, 6))}
+              onClick={() => setZoomX((z) => clamp(z / 1.35, 1, 8))}
               title="Zoom Out Graph"
               className="p-1 rounded bg-[var(--vx-surface-2)] hover:text-white text-[var(--vx-text-muted)]"
             >
@@ -372,8 +627,8 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
 
         {showBeginnerGuide && (
           <div className="p-2 rounded-lg border border-violet-500/30 bg-violet-500/10 text-[10px] leading-snug text-slate-200 grid sm:grid-cols-2 gap-1.5">
-            <div><strong>Value Graph:</strong> Shows exact property numbers over time. Drag diamonds up/down to change value, left/right to retime.</div>
-            <div><strong>Speed Graph & Handles:</strong> Speed shows velocity (spikes = fast motion). Drag cyan Bezier handles to sculpt custom easing!</div>
+            <div><strong>Multi-Select & Move:</strong> Shift+Click diamonds or drag a box across empty graph space to select multiple keyframes and move them together.</div>
+            <div><strong>Bezier Handles:</strong> Drag the cyan &amp; pink tangent handles on any curve segment to sculpt custom acceleration or overshoot!</div>
           </div>
         )}
 
@@ -381,7 +636,8 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
         <svg
           ref={svgRef}
           viewBox={`0 0 ${w} ${h}`}
-          className="w-full h-40 rounded-lg border border-[var(--vx-border)] bg-[#07070c] touch-none select-none"
+          onPointerDown={handleSvgMarqueeStart}
+          className="w-full h-44 rounded-lg border border-[var(--vx-border)] bg-[#07070c] touch-none select-none"
         >
           {/* Horizontal grid lines */}
           {[0.2, 0.5, 0.8].map((r) => (
@@ -397,6 +653,19 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
           <text x={4} y={pad + 8} fill="#64748b" fontSize="9">{maxY.toFixed(1)}</text>
           <text x={4} y={h - pad + 2} fill="#64748b" fontSize="9">{minY.toFixed(1)}</text>
 
+          {/* Live Playhead Cursor Line */}
+          <line
+            ref={playheadLineRef}
+            x1={toX(clamp(currentTime - clip.startTime, 0, clip.duration))}
+            y1={pad * 0.5}
+            x2={toX(clamp(currentTime - clip.startTime, 0, clip.duration))}
+            y2={h - pad * 0.5}
+            stroke="#a78bfa"
+            strokeWidth="1.2"
+            strokeDasharray="3 2"
+            opacity="0.85"
+          />
+
           {/* Curves */}
           {sampledCurves.map((curve) => {
             const pathD = curve.samples
@@ -410,13 +679,13 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
                 fill="none"
                 stroke={curve.color}
                 strokeWidth={isPrimary ? 2.5 : 1.5}
-                opacity={isPrimary ? 1 : 0.48}
+                opacity={isPrimary ? 1 : 0.45}
               />
             );
           })}
 
           {/* Bezier Control Handles for Selected Segment (Value Mode) */}
-          {selectedKf && nextKfAfterSelected && p1Svg && p2Svg && (selectedKf.easing === 'bezier' || selectedKf.easing === 'ease-in-out') && (
+          {showBezierHandles && selectedKf && nextKfAfterSelected && p1Svg && p2Svg && (
             <g>
               <line
                 x1={toX(selectedKf.time)}
@@ -424,7 +693,7 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
                 x2={p1Svg.x}
                 y2={p1Svg.y}
                 stroke="#38bdf8"
-                strokeWidth="1.2"
+                strokeWidth="1.3"
                 strokeDasharray="3 2"
               />
               <line
@@ -432,8 +701,8 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
                 y1={toY(nextKfAfterSelected.value)}
                 x2={p2Svg.x}
                 y2={p2Svg.y}
-                stroke="#38bdf8"
-                strokeWidth="1.2"
+                stroke="#f472b6"
+                strokeWidth="1.3"
                 strokeDasharray="3 2"
               />
               <circle
@@ -459,7 +728,21 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
             </g>
           )}
 
-          {/* Keyframe Nodes (Draggable) */}
+          {/* Marquee Multi-Select Box */}
+          {marqueeBox && (
+            <rect
+              x={marqueeBox.x1}
+              y={marqueeBox.y1}
+              width={Math.max(1, marqueeBox.x2 - marqueeBox.x1)}
+              height={Math.max(1, marqueeBox.y2 - marqueeBox.y1)}
+              fill="rgba(139, 92, 246, 0.18)"
+              stroke="#a78bfa"
+              strokeWidth="1"
+              strokeDasharray="3 2"
+            />
+          )}
+
+          {/* Keyframe Nodes (Draggable + Multi-Selectable) */}
           {keyframes.map((kf) => {
             if (kf.time < viewStartSec - 0.05 || kf.time > viewEndSec + 0.05) return null;
             const cx = toX(kf.time);
@@ -473,7 +756,7 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
                       (2 * dt)
                   );
             const cy = toY(nodeY);
-            const active = kf.id === selectedKf?.id;
+            const isSelected = selectedKeyframeIds.includes(kf.id) || kf.id === selectedKf?.id;
             return (
               <g
                 key={kf.id}
@@ -486,9 +769,9 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
                   width={11}
                   height={11}
                   transform={`rotate(45 ${cx} ${cy})`}
-                  fill={active ? '#38bdf8' : '#a855f7'}
+                  fill={isSelected ? '#38bdf8' : '#a855f7'}
                   stroke="#ffffff"
-                  strokeWidth={1.5}
+                  strokeWidth={isSelected ? 2 : 1.3}
                 />
               </g>
             );
@@ -498,19 +781,38 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
 
       {/* Right Selected Keyframe + Interpolation + Presets Sidebar */}
       {selectedKf && (
-        <div className="lg:w-72 shrink-0 space-y-2.5 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold">
-              Keyframe @ <span className="font-mono-num text-violet-300">{selectedKf.time.toFixed(2)}s</span> ·{' '}
-              <span className="font-mono-num text-sky-300">{selectedKf.value.toFixed(2)}</span>
+        <div className="lg:w-72 shrink-0 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-1">
+            <span className="font-semibold truncate">
+              {selectedInProp.length > 1 ? (
+                <span className="text-sky-300">{selectedInProp.length} Keyframes Selected</span>
+              ) : (
+                <>
+                  KF @ <span className="font-mono-num text-violet-300">{selectedKf.time.toFixed(2)}s</span> ·{' '}
+                  <span className="font-mono-num text-sky-300">{selectedKf.value.toFixed(2)}</span>
+                </>
+              )}
             </span>
-            <button
-              onClick={() => deleteKeyframeFromClip(clip.id, effectiveProp, selectedKf.id)}
-              className="p-1.5 rounded hover:bg-rose-500/15 text-rose-400"
-              title="Delete Keyframe"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() => duplicateKeyframes(clip.id, selectedItemsInProp)}
+                className="p-1.5 rounded hover:bg-violet-500/20 text-violet-300"
+                title="Duplicate Selected Keyframe(s)"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() =>
+                  selectedItemsInProp.length > 1
+                    ? deleteKeyframesBatch(clip.id, selectedItemsInProp)
+                    : deleteKeyframeFromClip(clip.id, effectiveProp, selectedKf.id)
+                }
+                className="p-1.5 rounded hover:bg-rose-500/15 text-rose-400"
+                title="Delete Selected Keyframe(s)"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           <div>
@@ -530,6 +832,26 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
               ))}
             </select>
           </div>
+
+          {/* Quick Bezier Curve Buttons */}
+          <div className="flex flex-wrap gap-1">
+            {QUICK_BEZIER_PRESETS.map((bp) => (
+              <button
+                key={bp.label}
+                onClick={() => updateSelectedEasing(bp.easing, bp.bezier)}
+                className="px-1.5 py-0.5 rounded border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-violet-500 text-[10px] font-medium"
+              >
+                {bp.label}
+              </button>
+            ))}
+          </div>
+
+          {selectedKf.easing === 'bezier' && selectedKf.bezier && (
+            <div className="text-[10px] font-mono-num text-slate-400 bg-[var(--vx-surface-2)] px-2 py-1 rounded border border-[var(--vx-border)]">
+              Bezier P1({selectedKf.bezier.x1.toFixed(2)}, {selectedKf.bezier.y1.toFixed(2)}) · P2(
+              {selectedKf.bezier.x2.toFixed(2)}, {selectedKf.bezier.y2.toFixed(2)})
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-1.5">
             <div>
@@ -559,7 +881,7 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
               <label className="block text-[10px] text-[var(--vx-text-muted)]">Value</label>
               <input
                 type="number"
-                step={1}
+                step={0.1}
                 value={Number(selectedKf.value.toFixed(2))}
                 onChange={(e) => {
                   const nextV = Number(e.target.value) || 0;
@@ -603,4 +925,3 @@ export const GraphEditor: React.FC<{ clip: Clip }> = ({ clip }) => {
     </div>
   );
 };
-

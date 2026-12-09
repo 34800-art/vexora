@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, Loader2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Crown, Download, Loader2, Lock, X } from 'lucide-react';
 import {
   CodecSupportReport,
   ExportConfig,
@@ -10,11 +10,12 @@ import {
   exportProject,
   getProjectDuration,
 } from '../engine/exporter';
+import { getProjectPremiumUsage } from '../storage/premiumService';
 import { useVexora } from '../state/useVexoraStore';
 import { formatBytes } from '../utils/math';
 
 export const ExportModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
-  const { project, settings, notify } = useVexora();
+  const { project, settings, notify, premiumStatus, openPremiumModal } = useVexora();
 
   const [fileName, setFileName] = useState(project?.settings.name || 'VEXORA_Export');
   const [format, setFormat] = useState<ExportFormat>(settings.exportDefaults.format);
@@ -61,6 +62,8 @@ export const ExportModal: React.FC<{ open: boolean; onClose: () => void }> = ({ 
   }, [open, project, settings]);
 
   const duration = useMemo(() => (project ? getProjectDuration(project) : 0), [project]);
+  const premiumUsage = useMemo(() => getProjectPremiumUsage(project), [project]);
+  const exportLocked = !premiumStatus.unlocked && premiumUsage.hasPremium;
   const estimatedSize = useMemo(
     () =>
       estimateExportSizeBytes(duration, {
@@ -81,6 +84,10 @@ export const ExportModal: React.FC<{ open: boolean; onClose: () => void }> = ({ 
   if (!open || !project) return null;
 
   const handleStartExport = async () => {
+    if (exportLocked) {
+      openPremiumModal(`Export requires VEXORA Premium Pass (${premiumUsage.summary.slice(0, 3).join(', ')})`);
+      return;
+    }
     setErrorMsg(null);
     setCompletedFile(null);
     setExporting(true);
@@ -148,6 +155,38 @@ export const ExportModal: React.FC<{ open: boolean; onClose: () => void }> = ({ 
         </div>
 
         <div className="p-6 space-y-4 max-h-[74vh] overflow-y-auto text-xs">
+          {exportLocked && (
+            <div className="p-3.5 rounded-xl border border-amber-500/50 bg-amber-500/10 space-y-2">
+              <div className="flex items-center gap-2 font-bold text-amber-300">
+                <Lock className="w-4 h-4 shrink-0" />
+                <span>Premium Features Used in This Project</span>
+              </div>
+              <p className="text-[11px] text-amber-100/85 leading-relaxed">
+                Unlock the $3 VEXORA Premium Pass to export compositions using these premium tools, or remove/disable them to export for free:
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {premiumUsage.summary.slice(0, 8).map((item) => (
+                  <span key={item} className="px-2 py-0.5 rounded bg-black/40 border border-amber-500/30 text-[10px] text-amber-200">
+                    {item}
+                  </span>
+                ))}
+                {premiumUsage.summary.length > 8 && (
+                  <span className="px-2 py-0.5 text-[10px] text-amber-300 font-semibold">
+                    +{premiumUsage.summary.length - 8} more
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => openPremiumModal(`Export uses ${premiumUsage.summary.length} Premium feature(s)`)}
+                className="min-h-[36px] px-4 py-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5"
+              >
+                <Crown className="w-3.5 h-3.5" />
+                <span>Unlock Premium Pass ($3)</span>
+              </button>
+            </div>
+          )}
+
           {/* Codec Capability Matrix */}
           {caps && (
             <div className="p-3 rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] space-y-1">
@@ -380,11 +419,11 @@ export const ExportModal: React.FC<{ open: boolean; onClose: () => void }> = ({ 
               </button>
               <button
                 onClick={handleStartExport}
-                disabled={duration <= 0.05}
+                disabled={duration <= 0.05 || exportLocked}
                 className="min-h-[40px] px-5 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-blue-600 text-white text-xs font-semibold inline-flex items-center gap-2 disabled:opacity-40"
               >
-                <Download className="w-4 h-4" />
-                <span>Start Export</span>
+                {exportLocked ? <Lock className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+                <span>{exportLocked ? 'Unlock Premium to Export' : 'Start Export'}</span>
               </button>
             </>
           )}

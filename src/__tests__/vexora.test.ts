@@ -371,9 +371,9 @@ describe('VEXORA Core Studio Suite', () => {
     }
   });
 
-  it('18. Registers all 18 blend modes including linear-burn', async () => {
+  it('18. Registers all 26 blend modes including linear-burn', async () => {
     const { BLEND_MODE_CATALOG } = await import('../utils/blendModes');
-    expect(BLEND_MODE_CATALOG.length).toBe(18);
+    expect(BLEND_MODE_CATALOG.length).toBe(26);
     const values = BLEND_MODE_CATALOG.map((m) => m.value);
     expect(values).toContain('source-over');
     expect(values).toContain('multiply');
@@ -383,11 +383,11 @@ describe('VEXORA Core Studio Suite', () => {
     expect(values).toContain('linear-burn');
   });
 
-  it('19. Provides 12 color filter categories and non-destructive presets', async () => {
+  it('19. Provides 23 color filter categories and non-destructive presets', async () => {
     const { FILTER_CATEGORIES, FILTER_CATALOG } = await import('../data/filtersCatalog');
-    const categoriesOnly = FILTER_CATEGORIES.filter((c) => c !== 'All Filters');
-    expect(categoriesOnly.length).toBe(12);
-    expect(FILTER_CATALOG.length).toBeGreaterThanOrEqual(20);
+    const categoriesOnly = FILTER_CATEGORIES.filter((c) => c !== 'All Filters' && c !== 'Favorites');
+    expect(categoriesOnly.length).toBe(23);
+    expect(FILTER_CATALOG.length).toBeGreaterThanOrEqual(75);
     for (const cat of categoriesOnly) {
       expect(FILTER_CATALOG.some((f) => f.category === cat)).toBe(true);
     }
@@ -501,5 +501,297 @@ describe('VEXORA Core Studio Suite', () => {
       }
     }
   });
+
+  it('23. Registers all newly upgraded Premium effects with descriptions, interactive schemas, and isPremium flags', () => {
+    const requiredIds = [
+      'gaussian-blur',
+      'directional-blur',
+      'radial-blur',
+      'zoom-blur',
+      'motion-blur',
+      'box-blur',
+      'lens-blur',
+      'tilt-shift',
+      'bokeh-blur',
+      'dream-blur',
+      'ripple',
+      'wave-warp',
+      'turbulent-displace',
+      'twirl',
+      'bulge',
+      'pinch',
+      'liquify',
+      'fisheye',
+      'mirror-distortion',
+      'kaleidoscope',
+      'corner-pin',
+      'perspective-warp',
+      'displacement-map',
+      'rgb-split',
+      'chromatic-aberration',
+      'digital-glitch',
+      'vhs',
+      'scanlines',
+      'pixelate',
+      'mosaic',
+      'posterize',
+      'halftone',
+      'noise',
+      'film-grain',
+      'glow',
+      'bloom',
+      'neon-glow',
+      'drop-shadow',
+      'inner-shadow',
+      'light-leaks',
+      'lens-flare',
+      'god-rays',
+      'vignette',
+      'strobe',
+      'film-burn',
+      'brightness-contrast',
+      'exposure',
+      'hue-saturation',
+      'color-balance',
+      'temperature-tint',
+      'levels',
+      'curves',
+      'vibrance',
+      'black-and-white',
+      'sepia',
+      'invert',
+      'threshold',
+      'solarize',
+      'duotone',
+      'selective-color',
+      'edge-detection',
+      'emboss',
+      'oil-painting',
+      'watercolor',
+      'sketch',
+      'cartoon',
+      'sharpen-details',
+      'reflection',
+      'camera-shake',
+      '3d-transform',
+      'motion-echo',
+      'time-displacement',
+      'pixel-motion',
+    ];
+    for (const id of requiredIds) {
+      const def = getEffectDefinition(id);
+      expect(def, `Missing effect: ${id}`).toBeDefined();
+      expect(def?.isPremium).toBe(true);
+      expect(def?.description.length).toBeGreaterThan(8);
+    }
+    expect(getEffectDefinition('curves')?.params.some((p) => p.type === 'curves')).toBe(true);
+    expect(getEffectDefinition('liquify')?.params.some((p) => p.type === 'liquify-pad')).toBe(true);
+    expect(getEffectDefinition('corner-pin')?.params.some((p) => p.type === 'corner-pin-pad')).toBe(true);
+  });
+
+  it('24. Provides all 29 Premium transitions covering Section H catalog', () => {
+    expect(TRANSITION_CATALOG.length).toBeGreaterThanOrEqual(29);
+    const requiredTransitionIds = [
+      'cross-dissolve',
+      'fade-out',
+      'fade-to-white',
+      'zoom-in',
+      'zoom-out',
+      'slide',
+      'push',
+      'directional-wipe',
+      'spin',
+      'whip-pan',
+      'blur-transition',
+      'motion-blur-transition',
+      'flash-transition',
+      'light-leak-transition',
+      'glitch-transition',
+      'rgb-split-transition',
+      'ripple-transition',
+      'liquid-transition',
+      'shatter-transition',
+      'mosaic-transition',
+      'pixel-transition',
+      '3d-cube-turn',
+      'film-burn-transition',
+      'directional-blur-transition',
+      'circular-wipe',
+      'shape-reveal',
+    ];
+    for (const id of requiredTransitionIds) {
+      const tr = TRANSITION_CATALOG.find((t) => t.id === id);
+      expect(tr, `Missing transition: ${id}`).toBeDefined();
+      expect(tr?.isPremium).toBe(true);
+    }
+  });
+
+  it('25. Provides all 18 named Premium Filters marked isPremium', async () => {
+    const { FILTER_CATALOG } = await import('../data/filtersCatalog');
+    const requiredFilterNames = [
+      'Cinematic Teal and Orange',
+      'Vintage Film',
+      'Warm Sunset',
+      'Cold Blue',
+      'Moody Dark',
+      'Dreamy Soft',
+      'Neon Night',
+      'Black and White Classic',
+      'Faded Film',
+      'Retro 90s',
+      'VHS Retro',
+      'Portrait Soft',
+      'Landscape Pop',
+      'High Contrast',
+      'Matte Look',
+      'Golden Hour',
+      'Pastel',
+      'Cyberpunk',
+    ];
+    for (const name of requiredFilterNames) {
+      const found = FILTER_CATALOG.find((f) => f.name === name);
+      expect(found, `Missing premium filter: ${name}`).toBeDefined();
+      expect(found?.isPremium).toBe(true);
+    }
+  });
+
+  it('26. Detects Premium effects, filters, and transitions in getProjectPremiumUsage without blocking free edits', async () => {
+    const { getProjectPremiumUsage } = await import('../storage/premiumService');
+    const freeProject = createEmptyProject({ name: 'Free Cut & Text' });
+    const track = freeProject.tracks[0];
+    const freeClip = createDefaultClip({
+      trackId: track.id,
+      name: 'Basic Text & Free Filter',
+      kind: 'text',
+      startTime: 0,
+      duration: 4,
+    });
+    freeClip.filters = [
+      {
+        id: 'flt_free',
+        filterId: 'portrait-natural-glow',
+        name: 'Natural Glow',
+        enabled: true,
+        intensity: 80,
+        opacity: 1,
+        brightness: 8,
+        contrast: 6,
+        saturation: 6,
+        warmth: 12,
+        tint: 4,
+        blendMode: 'source-over',
+      },
+    ];
+    freeProject.clips.push(freeClip);
+    expect(getProjectPremiumUsage(freeProject).hasPremium).toBe(false);
+
+    const premProject = createEmptyProject({ name: 'Pro FX Edit' });
+    const premClip = createDefaultClip({
+      trackId: premProject.tracks[0].id,
+      name: 'FX Clip',
+      kind: 'shape',
+      startTime: 0,
+      duration: 4,
+    });
+    premClip.effects = [
+      { id: 'ef_1', effectId: 'corner-pin', name: 'Corner Pin', enabled: true, params: { topLeftX: 10 } },
+    ];
+    premClip.transitionIn = {
+      transitionId: 'film-burn-transition',
+      duration: 0.5,
+      direction: 'left',
+      intensity: 1,
+      easing: 'ease-in-out',
+    };
+    premProject.clips.push(premClip);
+    const usage = getProjectPremiumUsage(premProject);
+    expect(usage.hasPremium).toBe(true);
+    expect(usage.effects).toContain('Corner Pin');
+    expect(usage.transitions).toContain('Film Burn Transition');
+  });
+
+  it('27. Uses https://gokutenshi.gumroad.com/l/bqrhw checkout URL and never unlocks without server verification', async () => {
+    const {
+      VEXORA_GUMROAD_CHECKOUT_URL,
+      FREE_PREMIUM_STATUS,
+      fetchPremiumConfig,
+      verifyGumroadPurchase,
+    } = await import('../storage/premiumService');
+
+    expect(VEXORA_GUMROAD_CHECKOUT_URL).toBe('https://gokutenshi.gumroad.com/l/bqrhw');
+    const fallbackCfg = await fetchPremiumConfig();
+    expect(fallbackCfg.checkoutUrl).toBe('https://gokutenshi.gumroad.com/l/bqrhw');
+    expect(FREE_PREMIUM_STATUS.unlocked).toBe(false);
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          unlocked: false,
+          plan: 'free',
+          uid: 'user_123',
+          email: 'buyer@example.com',
+          autoVerificationAvailable: true,
+          reason: 'no_purchase_found',
+          message: 'No completed VEXORA Premium purchase was found on Gumroad.',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    try {
+      const result = await verifyGumroadPurchase('mock-id-token', 'RETURNED_SALE_ID');
+      expect(result.unlocked).toBe(false);
+      expect(result.plan).toBe('free');
+      expect(result.reason).toBe('no_purchase_found');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('28. Evaluates sorted & unsorted keyframes, Bezier curves, and Anchor Point properties accurately', async () => {
+    const {
+      defaultBezierForEasing,
+      getAnimatedNumber,
+      getKeyframePropertyLabel,
+      buildAnimationPresetKeyframes,
+    } = await import('../utils/keyframes');
+
+    expect(getKeyframePropertyLabel('transform.anchorX')).toBe('Anchor Point X');
+    expect(getKeyframePropertyLabel('transform.anchorY')).toBe('Anchor Point Y');
+
+    // Sorted fast-path with custom Bezier
+    const sortedKfs = [
+      { id: 'k1', time: 0, value: -0.25, easing: 'bezier' as const, bezier: { x1: 0.16, y1: 1, x2: 0.3, y2: 1 } },
+      { id: 'k2', time: 2, value: 0.25, easing: 'linear' as const },
+    ];
+    expect(evaluateKeyframes(sortedKfs, 0, 0)).toBe(-0.25);
+    expect(evaluateKeyframes(sortedKfs, 2, 0)).toBe(0.25);
+    const midBezier = evaluateKeyframes(sortedKfs, 1, 0);
+    expect(midBezier).toBeGreaterThan(0.15); // snappy curve jumps early
+
+    // Unsorted fallback
+    const unsortedKfs = [
+      { id: 'u2', time: 4, value: 100, easing: 'linear' as const },
+      { id: 'u1', time: 0, value: 0, easing: 'linear' as const },
+    ];
+    expect(evaluateKeyframes(unsortedKfs, 2, -1)).toBeCloseTo(50, 3);
+
+    // Anchor Point animated lookup
+    const kfMap = {
+      'transform.anchorX': sortedKfs,
+      'transform.anchorY': [{ id: 'ky', time: 1, value: 0.15, easing: 'hold' as const }],
+    };
+    expect(getAnimatedNumber(kfMap, 'transform.anchorX', 0, 0)).toBe(-0.25);
+    expect(getAnimatedNumber(kfMap, 'transform.anchorY', 1, 0)).toBe(0.15);
+
+    // Default Bezier helpers & editable presets
+    expect(defaultBezierForEasing('linear')).toEqual({ x1: 0, y1: 0, x2: 1, y2: 1 });
+    expect(defaultBezierForEasing('ease-out').x2).toBe(0.58);
+
+    const clip = createDefaultClip({ trackId: 't1', name: 'Motion Layer', kind: 'shape', startTime: 0, duration: 4 });
+    const presetMap = buildAnimationPresetKeyframes('elastic', clip);
+    expect((presetMap['transform.scaleX'] || []).length).toBeGreaterThanOrEqual(3);
+  });
 });
+
 

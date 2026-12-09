@@ -36,6 +36,9 @@ export const PreviewPlayer: React.FC<{
     updateSettings,
     currentTime,
     setCurrentTime,
+    subscribePlayhead,
+    emitPlayheadTime,
+    getPlayheadTime,
     isPlaying,
     setIsPlaying,
     playbackRate,
@@ -43,6 +46,7 @@ export const PreviewPlayer: React.FC<{
     selectedClipId,
     selectedClipIds,
     updateClip,
+    pushUndoSnapshot,
     beforeAfterCompare,
     setBeforeAfterCompare,
     splitRatio,
@@ -54,6 +58,9 @@ export const PreviewPlayer: React.FC<{
   const viewportAreaRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioPlayerRef = useRef<LiveAudioPlayer | null>(null);
+  const timecodeRef = useRef<HTMLSpanElement | null>(null);
+  const projectLatestRef = useRef(project);
+  projectLatestRef.current = project;
 
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 800, h: 480 });
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -138,9 +145,19 @@ export const PreviewPlayer: React.FC<{
     };
   }, [project, settings.performance.previewResolutionScale]);
 
-  // Render paused frame
+  // Keep timecode DOM readout synced cleanly even during zero-re-render playback
   useEffect(() => {
-    if (!project || !canvasRef.current) return;
+    const fpsNow = Math.max(1, project?.settings.fps || 30);
+    return subscribePlayhead((t) => {
+      if (timecodeRef.current) {
+        timecodeRef.current.textContent = formatTimecode(t, fpsNow);
+      }
+    });
+  }, [subscribePlayhead, project?.settings.fps]);
+
+  // Render paused frame (skip during playback; playback RAF loop owns the canvas)
+  useEffect(() => {
+    if (!project || !canvasRef.current || isPlaying) return;
     let cancelled = false;
     (async () => {
       if (cancelled || !canvasRef.current) return;
@@ -148,7 +165,7 @@ export const PreviewPlayer: React.FC<{
         width: renderDims.w,
         height: renderDims.h,
         time: currentTime,
-        seekVideos: !isPlaying,
+        seekVideos: true,
         selectedClipId,
         selectedClipIds,
         showMaskOverlay: true,
@@ -173,7 +190,7 @@ export const PreviewPlayer: React.FC<{
     showCheckerboard,
   ]);
 
-  // Real-time playback loop + Web Audio sync
+  // Real-time playback loop + Web Audio sync (zero React state re-renders per frame)
   useEffect(() => {
     if (!project || !isPlaying) {
       audioPlayerRef.current?.stop();
@@ -189,24 +206,29 @@ export const PreviewPlayer: React.FC<{
     if (!audioPlayerRef.current) {
       audioPlayerRef.current = new LiveAudioPlayer();
     }
-    audioPlayerRef.current.start(project.clips, project.tracks, currentTime);
+    const startClock = getPlayheadTime();
+    audioPlayerRef.current.start(project.clips, project.tracks, startClock);
 
     let raf = 0;
     let lastPerf = performance.now();
-    let localClock = currentTime;
+    let localClock = startClock;
+    let ended = false;
+    let renderingFrame = false;
 
     const tick = async (now: number) => {
+      const liveProj = projectLatestRef.current || project;
       const dt = Math.min(0.1, (now - lastPerf) / 1000) * playbackRate;
       lastPerf = now;
       localClock += dt;
 
       if (localClock >= totalDuration) {
+        ended = true;
         setCurrentTime(0);
         setIsPlaying(false);
         return;
       }
 
-      for (const clip of project.clips) {
+      for (const clip of liveProj.clips) {
         if ((clip.kind !== 'video' && clip.kind !== 'overlay') || !clip.mediaId) continue;
         const vid = getVideoElement(clip.mediaId);
         if (!vid) continue;
@@ -225,9 +247,10 @@ export const PreviewPlayer: React.FC<{
         }
       }
 
-      setCurrentTime(localClock);
-      if (canvasRef.current) {
-        await renderCompositionFrame(canvasRef.current, project, {
+      emitPlayheadTime(localClock);
+      if (canvasRef.current && !renderingFrame) {
+        renderingFrame = true;
+        renderCompositionFrame(canvasRef.current, liveProj, {
           width: renderDims.w,
           height: renderDims.h,
           time: localClock,
@@ -238,6 +261,8 @@ export const PreviewPlayer: React.FC<{
           beforeAfterSplit: beforeAfterCompare,
           splitRatio,
           transparentBackground: showCheckerboard,
+        }).finally(() => {
+          renderingFrame = false;
         });
       }
 
@@ -248,9 +273,12 @@ export const PreviewPlayer: React.FC<{
     return () => {
       cancelAnimationFrame(raf);
       audioPlayerRef.current?.stop();
+      if (!ended) {
+        setCurrentTime(localClock);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPlaying, playbackRate, project?.id, beforeAfterCompare, splitRatio, showCheckerboard]);
+  }, [isPlaying, playbackRate, project?.id, beforeAfterCompare, splitRatio, showCheckerboard, renderDims.w, renderDims.h]);
 
   const toggleFullscreen = async () => {
     if (!containerRef.current) return;
@@ -337,18 +365,25 @@ export const PreviewPlayer: React.FC<{
       return;
     }
 
-    // Direct Layer Repositioning on Canvas Drag
+    // Direct Layer Repositioning on Canvas Drag (RAF-coalesced + single undo step)
     if (selectedClip.locked) return;
+    const beforeDragSnapshot = project;
     const startClientX = e.clientX;
     const startClientY = e.clientY;
     const origX = selectedClip.transform.x;
     const origY = selectedClip.transform.y;
     const scaleToProjX = project.settings.width / Math.max(1, rect.width);
     const scaleToProjY = project.settings.height / Math.max(1, rect.height);
+    let moved = false;
+    let pendingEv: PointerEvent | null = null;
+    let dragRaf = 0;
 
-    const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startClientX) * scaleToProjX;
-      const dy = (ev.clientY - startClientY) * scaleToProjY;
+    const flushMove = () => {
+      dragRaf = 0;
+      if (!pendingEv) return;
+      const dx = (pendingEv.clientX - startClientX) * scaleToProjX;
+      const dy = (pendingEv.clientY - startClientY) * scaleToProjY;
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) moved = true;
       updateClip(
         selectedClip.id,
         (c) => ({
@@ -357,8 +392,21 @@ export const PreviewPlayer: React.FC<{
         }),
         false
       );
+      pendingEv = null;
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      pendingEv = ev;
+      if (!dragRaf) dragRaf = requestAnimationFrame(flushMove);
     };
     const onUp = () => {
+      if (dragRaf) {
+        cancelAnimationFrame(dragRaf);
+        flushMove();
+      }
+      if (moved) {
+        pushUndoSnapshot(beforeDragSnapshot);
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -652,7 +700,7 @@ export const PreviewPlayer: React.FC<{
         } border-t border-white/10 bg-[#111118]`}
       >
         <div className="flex items-center gap-2">
-          <span className="font-mono-num text-xs font-semibold text-violet-300">
+          <span ref={timecodeRef} className="font-mono-num text-xs font-semibold text-violet-300">
             {formatTimecode(currentTime, fps)}
           </span>
           {!compact && (
