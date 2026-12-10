@@ -149,7 +149,7 @@ export const ContextualToolbar: React.FC<{
   onOpenTimelineDopeSheet?: () => void;
 }> = ({ compact = false, onOpenTimelineGraph, onOpenTimelineDopeSheet }) => {
   const {
-    project,
+    activeProject: project,
     selectedClipId,
     currentTime,
     setCurrentTime,

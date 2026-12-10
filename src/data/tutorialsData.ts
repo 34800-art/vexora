@@ -388,6 +388,57 @@ export const INTERACTIVE_TUTORIALS: InteractiveTutorialSpec[] = [
     ],
   },
   {
+    id: 'how-to-compound-clips',
+    title: 'How to Compound Clips',
+    category: 'Workflow',
+    duration: '4 Steps',
+    description:
+      'Combine two or more timeline clips into a reusable nested Compound Clip, edit inside its sub-timeline, or uncompound back into individual layers.',
+    steps: [
+      {
+        id: 'cc-1',
+        title: '1. Select Two or More Clips',
+        explanation:
+          'Click your first clip on the timeline, then hold Shift (or Ctrl/Cmd) and click your second clip so both are selected together (you will see "2 selected" in the timeline toolbar).',
+        visualExample: 'Highlighted: Multitrack Timeline clips.',
+        practiceTask: 'Click Clip 1, then hold Shift (or Ctrl/Cmd) and click Clip 2.',
+        requiredScreen: 'editor',
+        targetSelector: '[data-tutorial-target="timeline-panel"]',
+      },
+      {
+        id: 'cc-2',
+        title: '2. Click Compound (or Right-Click -> CREATE COMPOUND CLIP)',
+        explanation:
+          'With 2+ clips selected, click the green Compound button in the timeline toolbar—or right-click either selected clip and choose CREATE COMPOUND CLIP.',
+        visualExample: 'Highlighted: Compound button in Timeline toolbar.',
+        practiceTask: 'Click Compound to combine the selected clips into one Compound Clip.',
+        requiredScreen: 'editor',
+        targetSelector: '[data-tutorial-target="timeline-compound-btn"]',
+      },
+      {
+        id: 'cc-3',
+        title: '3. Edit Inside the Nested Timeline',
+        explanation:
+          'Double-click your Compound Clip (or right-click -> Open Compound Clip) to edit the clips inside it separately. Click BACK TO MAIN TIMELINE at the top-left of the timeline when done.',
+        visualExample: 'Highlighted: Timeline workspace & nested breadcrumb.',
+        practiceTask: 'Double-click the Compound Clip to inspect its nested timeline, then return.',
+        requiredScreen: 'editor',
+        targetSelector: '[data-tutorial-target="timeline-panel"]',
+      },
+      {
+        id: 'cc-4',
+        title: '4. Rename, Duplicate, or Uncompound',
+        explanation:
+          'Right-click any Compound Clip—or select it and check the Right Inspector—to Rename, Duplicate, or Uncompound it back into individual timeline clips.',
+        visualExample: 'Highlighted: Right Inspector panel.',
+        practiceTask: 'Select your Compound Clip and view its container controls in the Inspector.',
+        requiredScreen: 'editor',
+        rightTab: 'transform',
+        targetSelector: '[data-tutorial-target="inspector-panel"]',
+      },
+    ],
+  },
+  {
     id: 'how-to-use-adjustment-layers',
     title: 'How to Use Adjustment Layers',
     category: 'Workflow',

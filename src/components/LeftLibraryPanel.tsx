@@ -9,11 +9,13 @@ import {
   Diamond,
   Edit3,
   Film,
+  FolderOpen,
   Heart,
   Image as ImageIcon,
   Layers,
   Lock,
   Music,
+  Package,
   Palette,
   Plus,
   Power,
@@ -38,7 +40,14 @@ import {
 import { PROJECT_TEMPLATES } from '../data/presetsAndTemplates';
 import { useVexora } from '../state/useVexoraStore';
 import { TRANSITION_CATALOG, TRANSITION_CATEGORIES, getTransitionThumbnailUrl } from '../transitions/transitionRegistry';
-import { BlendMode, EffectTargetScope, FilterDefinition, MediaAsset, TextAnimationPreset } from '../types/vexora';
+import {
+  BlendMode,
+  EffectTargetScope,
+  FilterDefinition,
+  ImportFolderId,
+  MediaAsset,
+  TextAnimationPreset,
+} from '../types/vexora';
 import {
   BLEND_MODE_CATALOG,
   getBlendModeThumbnailUrl,
@@ -46,10 +55,11 @@ import {
 } from '../utils/blendModes';
 import { clamp, formatBytes, generateId } from '../utils/math';
 import { BeatEditorPanel } from './BeatEditorPanel';
-import { EffectsBrowser } from './EffectsBrowser';
+import { EffectsBrowser, EffectsLayoutMode } from './EffectsBrowser';
 
 export type LeftTab =
   | 'media'
+  | 'imports'
   | 'overlays'
   | 'effects'
   | 'filters'
@@ -64,6 +74,7 @@ export type LeftTab =
 
 const TABS: { id: LeftTab; label: string; icon: React.ReactNode; tutorialTarget?: string }[] = [
   { id: 'media', label: 'Media', icon: <Film className="w-3.5 h-3.5" />, tutorialTarget: 'left-tab-media' },
+  { id: 'imports', label: 'Imports', icon: <FolderOpen className="w-3.5 h-3.5 text-emerald-400" /> },
   { id: 'overlays', label: 'Overlays', icon: <Sticker className="w-3.5 h-3.5" />, tutorialTarget: 'left-tab-overlays' },
   { id: 'effects', label: 'Effects', icon: <Sparkles className="w-3.5 h-3.5" />, tutorialTarget: 'left-tab-effects' },
   { id: 'filters', label: 'Filters', icon: <Palette className="w-3.5 h-3.5" />, tutorialTarget: 'left-tab-filters' },
@@ -140,7 +151,17 @@ const BlendStudioPreviewCanvas: React.FC<{
 
 export const LeftLibraryPanel: React.FC<{
   initialTab?: LeftTab;
-}> = ({ initialTab = 'media' }) => {
+  effectsLayoutMode?: EffectsLayoutMode;
+  onChangeEffectsLayout?: (mode: EffectsLayoutMode) => void;
+  onTabChange?: (tab: LeftTab) => void;
+  onCloseEffects?: () => void;
+}> = ({
+  initialTab = 'media',
+  effectsLayoutMode = 'compact',
+  onChangeEffectsLayout,
+  onTabChange,
+  onCloseEffects,
+}) => {
   const {
     project,
     settings,
@@ -170,6 +191,12 @@ export const LeftLibraryPanel: React.FC<{
     allPresets,
     applyPresetToClip,
     deleteCustomPreset,
+    importedPacks,
+    importedAssets,
+    importPackZipFile,
+    importPackFiles,
+    applyImportedAssetToTimeline,
+    applyImportedShakeOrPresetToClip,
     openExistingProject,
     requestedLeftTab,
     openEditorRightTab,
@@ -182,6 +209,8 @@ export const LeftLibraryPanel: React.FC<{
   const [activeTab, setActiveTab] = useState<LeftTab>(initialTab);
   const [mediaSearch, setMediaSearch] = useState('');
   const [mediaSort, setMediaSort] = useState<'newest' | 'name' | 'size'>('newest');
+  const [importFolderFilter, setImportFolderFilter] = useState<'ALL' | ImportFolderId>('ALL');
+  const [importSearch, setImportSearch] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameVal, setRenameVal] = useState('');
   const [transCat, setTransCat] = useState<string>('All');
@@ -201,12 +230,16 @@ export const LeftLibraryPanel: React.FC<{
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const overlayFileRef = useRef<HTMLInputElement | null>(null);
+  const packZipInputRef = useRef<HTMLInputElement | null>(null);
+  const packLooseInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (requestedLeftTab?.tab) {
-      setActiveTab(requestedLeftTab.tab as LeftTab);
+      const next = requestedLeftTab.tab as LeftTab;
+      setActiveTab(next);
+      onTabChange?.(next);
     }
-  }, [requestedLeftTab]);
+  }, [requestedLeftTab, onTabChange]);
 
   const selectedClip = useMemo(
     () => project?.clips.find((c) => c.id === selectedClipId) || null,
@@ -324,7 +357,10 @@ export const LeftLibraryPanel: React.FC<{
   const overlayTrackId = project?.tracks.find((t) => t.type === 'overlay')?.id;
 
   return (
-    <div data-tutorial-target="left-library-panel" className="flex flex-col h-full bg-[var(--vx-surface)] text-[var(--vx-text)]">
+    <div
+      data-tutorial-target="left-library-panel"
+      className="flex-1 min-h-0 h-full w-full flex flex-col overflow-hidden bg-[var(--vx-surface)] text-[var(--vx-text)]"
+    >
       <input
         ref={fileInputRef}
         type="file"
@@ -354,14 +390,43 @@ export const LeftLibraryPanel: React.FC<{
           }
         }}
       />
+      <input
+        ref={packZipInputRef}
+        type="file"
+        accept=".zip"
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            await importPackZipFile(f, 'zip');
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={packLooseInputRef}
+        type="file"
+        multiple
+        accept="video/*,image/*,audio/*,.ttf,.otf,.woff,.woff2,.cube,.json,.vexorapreset"
+        className="hidden"
+        onChange={async (e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            await importPackFiles(e.target.files, undefined, 'assets');
+            e.target.value = '';
+          }
+        }}
+      />
 
       {/* Category Tabs */}
-      <div className="flex items-center gap-1 p-1.5 border-b border-[var(--vx-border)] overflow-x-auto">
+      <div className="shrink-0 flex items-center gap-1 p-1.5 border-b border-[var(--vx-border)] overflow-x-auto overflow-y-hidden touch-pan-x">
         {TABS.map((t) => (
           <button
             key={t.id}
             data-tutorial-target={t.tutorialTarget}
-            onClick={() => setActiveTab(t.id)}
+            onClick={() => {
+              setActiveTab(t.id);
+              onTabChange?.(t.id);
+            }}
             className={`min-h-[34px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
               activeTab === t.id
                 ? 'bg-gradient-to-r from-violet-600 to-blue-600 text-white'
@@ -375,7 +440,157 @@ export const LeftLibraryPanel: React.FC<{
       </div>
 
       {/* Tab Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3">
+      <div
+        className={`flex-1 min-h-0 ${
+          activeTab === 'effects'
+            ? 'flex flex-col overflow-hidden p-0'
+            : 'vx-scroll-panel p-3'
+        }`}
+      >
+        {activeTab === 'imports' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={() => packZipInputRef.current?.click()}
+                className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5"
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span>Import Pack (.zip)</span>
+              </button>
+              <button
+                onClick={() => packLooseInputRef.current?.click()}
+                className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-emerald-500 text-[11px] font-semibold inline-flex items-center justify-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Import Assets / LUT</span>
+              </button>
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[var(--vx-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={importSearch}
+                onChange={(e) => setImportSearch(e.target.value)}
+                placeholder="Search shakes, LUTs, overlays, fonts..."
+                className="w-full pl-8 pr-2 py-1.5 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface-2)] text-xs"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 overflow-x-auto pb-1">
+              {(['ALL', 'SHAKES', 'PRESETS', 'LUTS', 'OVERLAYS', 'TRANSITIONS', 'TEXTURES', 'AUDIO', 'FONTS', 'ASSETS'] as const).map((f) => (
+                <button
+                  key={f}
+                  onClick={() => setImportFolderFilter(f)}
+                  className={`px-2 py-1 rounded-md text-[10px] font-semibold whitespace-nowrap shrink-0 ${
+                    importFolderFilter === f
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)] hover:text-white'
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+
+            {importedPacks.length > 0 && (
+              <div className="text-[10px] text-[var(--vx-text-muted)] flex items-center justify-between px-0.5">
+                <span>{importedPacks.length} imported pack{importedPacks.length === 1 ? '' : 's'}</span>
+                <span className="font-mono-num">{importedAssets.length} assets</span>
+              </div>
+            )}
+
+            {(() => {
+              const q = importSearch.trim().toLowerCase();
+              const list = importedAssets.filter((item) => {
+                if (importFolderFilter !== 'ALL' && item.folder !== importFolderFilter) return false;
+                if (!q) return true;
+                return (
+                  item.name.toLowerCase().includes(q) ||
+                  item.folder.toLowerCase().includes(q) ||
+                  (item.description || '').toLowerCase().includes(q)
+                );
+              });
+              if (list.length === 0) {
+                return (
+                  <div className="p-6 text-center text-xs text-[var(--vx-text-muted)] border border-dashed border-[var(--vx-border)] rounded-xl">
+                    No imported pack assets in {importFolderFilter} yet. Import a .zip pack, AE resource bundle, .cube LUT, shake preset, font, or overlay above.
+                  </div>
+                );
+              }
+              return (
+                <div className="grid grid-cols-2 gap-2">
+                  {list.map((item) => {
+                    const isFxPreset = item.assetKind === 'shake' || item.assetKind === 'preset' || item.assetKind === 'transition';
+                    const isVisual = item.assetKind === 'image' || item.assetKind === 'video' || item.assetKind === 'overlay' || item.assetKind === 'texture';
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] p-2 flex flex-col gap-1.5"
+                      >
+                        <div className="relative">
+                          {item.thumbnailUrl ? (
+                            <img
+                              src={item.thumbnailUrl}
+                              alt={item.name}
+                              className="w-full aspect-[16/10] rounded-lg object-cover bg-black border border-[var(--vx-border)]"
+                            />
+                          ) : (
+                            <div className="w-full aspect-[16/10] rounded-lg bg-[#0d0d16] border border-[var(--vx-border)] flex items-center justify-center">
+                              <Package className="w-5 h-5 text-emerald-400" />
+                            </div>
+                          )}
+                          <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-emerald-300">
+                            {item.folder}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-bold truncate" title={item.name}>
+                          {item.name}
+                        </div>
+                        <div className="text-[9px] text-[var(--vx-text-muted)] truncate">
+                          {item.description || formatBytes(item.size)}
+                        </div>
+                        <div className="flex gap-1 pt-0.5">
+                          {isFxPreset ? (
+                            <button
+                              onClick={() => applyImportedShakeOrPresetToClip(selectedClipId, item)}
+                              className="flex-1 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold"
+                            >
+                              Apply FX
+                            </button>
+                          ) : isVisual ? (
+                            <>
+                              <button
+                                onClick={() => applyImportedAssetToTimeline(item, false)}
+                                className="flex-1 py-1 rounded bg-violet-600 hover:bg-violet-500 text-white text-[10px] font-semibold"
+                              >
+                                + Track
+                              </button>
+                              <button
+                                onClick={() => applyImportedAssetToTimeline(item, true)}
+                                className="px-2 py-1 rounded bg-[var(--vx-surface)] border border-[var(--vx-border)] text-[10px] font-semibold"
+                              >
+                                Overlay
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              onClick={() => applyImportedAssetToTimeline(item, false)}
+                              className="flex-1 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold"
+                            >
+                              {item.assetKind === 'lut' ? 'Apply LUT' : item.assetKind === 'font' ? 'Use Font' : 'Add'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
         {activeTab === 'media' && (
           <div
             className="space-y-3 h-full flex flex-col"
@@ -615,7 +830,14 @@ export const LeftLibraryPanel: React.FC<{
           </div>
         )}
 
-        {activeTab === 'effects' && <EffectsBrowser compact />}
+        {activeTab === 'effects' && (
+          <EffectsBrowser
+            compact={effectsLayoutMode === 'compact'}
+            layoutMode={effectsLayoutMode}
+            onChangeLayoutMode={onChangeEffectsLayout}
+            onCloseEffects={onCloseEffects}
+          />
+        )}
 
         {activeTab === 'filters' && (
           <div className="space-y-3">

@@ -16,12 +16,19 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
+import { BEAT_ANIMATION_PRESETS } from '../engine/beatEngine';
 import { getEffectDefinition } from '../effects/effectRegistry';
 import { getVideoElement } from '../engine/mediaLoader';
 import { trackVideoPoint } from '../engine/motionTracker';
+import {
+  analyzeClipVisionTracks,
+  getVisionDetectionStatus,
+  subscribeVisionStatus,
+} from '../engine/visionSegmentation';
 import { useVexora } from '../state/useVexoraStore';
 import { TRANSITION_CATALOG } from '../transitions/transitionRegistry';
 import {
+  BeatAnimationPresetId,
   BlendMode,
   Clip,
   EasingType,
@@ -35,6 +42,7 @@ import { BLEND_MODE_CATALOG, getBlendModeDescription } from '../utils/blendModes
 import { createDefaultAdjust, createDefaultBeatSyncConfig, createDefaultBorderShadow } from '../utils/defaults';
 import { KEYFRAME_PRESETS } from '../utils/keyframes';
 import { clamp, generateId } from '../utils/math';
+import { ColorScopesPanel, ColorWheelsControl } from './ColorScopesPanel';
 
 type InspectorTab = 'transform' | 'effects' | 'style' | 'mask' | 'audio' | 'layer';
 
@@ -467,12 +475,25 @@ const CornerPinPad: React.FC<{
 export const RightInspectorPanel: React.FC<{
   touchFriendly?: boolean;
   onStartPickTracking?: () => void;
+  onStartPickVisionPoint?: (
+    clipId: string,
+    effectId: string,
+    paramX: string,
+    paramY: string,
+    label: string
+  ) => void;
   trackingPickMode?: boolean;
-}> = ({ touchFriendly = false, onStartPickTracking, trackingPickMode = false }) => {
+}> = ({ touchFriendly = false, onStartPickTracking, onStartPickVisionPoint, trackingPickMode = false }) => {
   const {
-    project,
+    activeProject: project,
     selectedClipId,
     currentTime,
+    importedAssets,
+    importedFonts,
+    openCompoundClip,
+    duplicateCompoundClip,
+    uncompoundClip,
+    applyBeatPresetToClip,
     updateClip,
     updateEffectParam,
     toggleEffectEnabled,
@@ -494,6 +515,7 @@ export const RightInspectorPanel: React.FC<{
     beforeAfterCompare,
     setBeforeAfterCompare,
     requestedRightTab,
+    openEditorLeftTab,
     settings,
     updateSettings,
     notify,
@@ -504,6 +526,12 @@ export const RightInspectorPanel: React.FC<{
   const [presetCat, setPresetCat] = useState('Custom');
   const [showPresetForm, setShowPresetForm] = useState(false);
   const [trackingPct, setTrackingPct] = useState<number | null>(null);
+  const [visionTrackPct, setVisionTrackPct] = useState<number | null>(null);
+  const [, setVisionTick] = useState(0);
+
+  useEffect(() => {
+    return subscribeVisionStatus(() => setVisionTick((v) => v + 1));
+  }, []);
 
   useEffect(() => {
     if (requestedRightTab?.tab) {
@@ -516,6 +544,11 @@ export const RightInspectorPanel: React.FC<{
     [project, selectedClipId]
   );
 
+  const importedLuts = useMemo(
+    () => importedAssets.filter((a) => a.assetKind === 'lut' && a.lutData),
+    [importedAssets]
+  );
+
   const customFonts = useMemo(() => {
     const names = new Set(FONT_CHOICES);
     if (project) {
@@ -523,8 +556,12 @@ export const RightInspectorPanel: React.FC<{
         .filter((m) => m.kind === 'font')
         .forEach((m) => names.add(m.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9 _-]/g, '')));
     }
+    importedFonts.forEach((f) => {
+      const fam = f.fontFamily || f.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9 _-]/g, '');
+      if (fam) names.add(fam);
+    });
     return Array.from(names);
-  }, [project]);
+  }, [project, importedFonts]);
 
   if (!project || !clip) {
     return (
@@ -708,6 +745,38 @@ export const RightInspectorPanel: React.FC<{
 
       {/* Body */}
       <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-4">
+        {/* Compound Clip Nested Controls */}
+        {clip.kind === 'compound' && (
+          <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-emerald-300">Compound Clip Container</span>
+              <span className="text-[10px] font-mono-num text-emerald-200">
+                {clip.compoundData?.clips.length || 0} inner clips
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                onClick={() => openCompoundClip(clip.id)}
+                className="py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
+              >
+                Edit Inside
+              </button>
+              <button
+                onClick={() => duplicateCompoundClip(clip.id)}
+                className="py-1.5 px-2 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface)] text-[11px] font-semibold"
+              >
+                Duplicate
+              </button>
+              <button
+                onClick={() => uncompoundClip(clip.id)}
+                className="py-1.5 px-2 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-200 text-[11px] font-semibold"
+              >
+                Uncompound
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Effect / Filter Track Target Selector Card */}
         {isTargetableModifier && (
           <div className="p-3 rounded-xl border border-violet-500/35 bg-violet-500/10 space-y-2 text-xs">
@@ -950,17 +1019,61 @@ export const RightInspectorPanel: React.FC<{
               )}
             </div>
 
-            {/* Color Adjustments (Adjust) */}
+            {/* Color Adjustments, Color Wheels, LUTs & Live Video Scopes */}
             <div className="pt-3 border-t border-[var(--vx-border)] space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold">Color Adjustments (Adjust)</span>
+                <span className="text-xs font-bold">Color Grading, Wheels & Scopes</span>
                 <button
-                  onClick={() => updateClip(clip.id, (c) => ({ ...c, adjust: createDefaultAdjust() }))}
+                  onClick={() => updateClip(clip.id, (c) => ({ ...c, adjust: createDefaultAdjust(), lutData: null }))}
                   className="text-[11px] text-violet-400 hover:underline"
                 >
-                  Reset Adjust
+                  Reset Color
                 </button>
               </div>
+
+              <ColorScopesPanel renderRevision={Math.round(currentTime * 30) + clip.effects.length + (clip.filters?.length || 0)} />
+
+              <ColorWheelsControl
+                adjust={clip.adjust || createDefaultAdjust()}
+                onUpdateAdjust={(patch) =>
+                  updateClip(clip.id, (c) => ({
+                    ...c,
+                    adjust: { ...(c.adjust || createDefaultAdjust()), ...patch },
+                  }))
+                }
+              />
+
+              {importedLuts.length > 0 && (
+                <div className="p-2 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface-2)] space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-violet-300">Imported 3D LUT (.cube)</span>
+                    {clip.lutData && (
+                      <button
+                        onClick={() => updateClip(clip.id, (c) => ({ ...c, lutData: null }))}
+                        className="text-[10px] text-rose-400 hover:underline"
+                      >
+                        Remove LUT
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    value={clip.lutData?.title || ''}
+                    onChange={(e) => {
+                      const found = importedLuts.find((l) => (l.lutData?.title || l.name) === e.target.value);
+                      updateClip(clip.id, (c) => ({ ...c, lutData: found?.lutData || null }));
+                    }}
+                    className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)] text-xs"
+                  >
+                    <option value="">None (No LUT Applied)</option>
+                    {importedLuts.map((l) => (
+                      <option key={l.id} value={l.lutData?.title || l.name}>
+                        {l.name} ({l.lutData?.size}³)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {([
                 ['exposure', 'Exposure'],
                 ['brightness', 'Brightness'],
@@ -1392,6 +1505,181 @@ export const RightInspectorPanel: React.FC<{
                       </div>
 
                       {def && <p className="text-[10px] text-[var(--vx-text-muted)] leading-snug">{def.description}</p>}
+
+                      {eff.enabled && (eff.effectId === 'eye-glow' || eff.effectId === 'hair-glow') && (() => {
+                        const isEye = eff.effectId === 'eye-glow';
+                        const vStatus =
+                          getVisionDetectionStatus(`${clip.id}:${eff.id}`) ||
+                          getVisionDetectionStatus(eff.effectId);
+                        const manualOn = Boolean(eff.params.manualCorrection);
+                        const trackingOn = eff.params.trackingEnabled !== false;
+                        const canTrackVideo = Boolean(clip.mediaId && getVideoElement(clip.mediaId));
+
+                        const handleTrackVisionClip = async () => {
+                          if (!clip.mediaId) {
+                            notify('Import or select a Video clip to run frame-by-frame tracking.', 'info');
+                            return;
+                          }
+                          const vid = getVideoElement(clip.mediaId);
+                          if (!vid) {
+                            notify('Frame-by-frame tracking applies to Video clips; still images update automatically.', 'info');
+                            return;
+                          }
+                          setVisionTrackPct(0);
+                          const res = await analyzeClipVisionTracks(
+                            vid,
+                            clip,
+                            isEye ? 'eye-glow' : 'hair-glow',
+                            eff.params,
+                            (pct) => setVisionTrackPct(pct)
+                          );
+                          setVisionTrackPct(null);
+
+                          if (res.detectedFrames > 0) {
+                            updateClip(clip.id, (c) => {
+                              const nextKfs = { ...c.keyframes };
+                              for (const [paramKey, points] of Object.entries(res.keyframeSeries)) {
+                                if (points.length > 0) {
+                                  nextKfs[`effect.${eff.id}.${paramKey}`] = points.map((pt) => ({
+                                    id: generateId('kf'),
+                                    time: pt.time,
+                                    value: pt.value,
+                                    easing: 'linear' as const,
+                                  }));
+                                }
+                              }
+                              return {
+                                ...c,
+                                keyframes: nextKfs,
+                                effects: c.effects.map((e) =>
+                                  e.id === eff.id
+                                    ? {
+                                        ...e,
+                                        params: {
+                                          ...e.params,
+                                          trackingEnabled: true,
+                                          glowColor:
+                                            e.params.autoColor !== false ? res.glowHex : e.params.glowColor,
+                                        },
+                                      }
+                                    : e
+                                ),
+                              };
+                            });
+                            notify(res.message, 'success');
+                          } else {
+                            notify(res.message, 'info');
+                          }
+                        };
+
+                        return (
+                          <div className="rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface)] p-2 space-y-2">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-3 h-3 rounded-sm shrink-0 border border-white/25"
+                                  style={{ backgroundColor: vStatus?.glowHex || String(eff.params.glowColor || '#38bdf8') }}
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-semibold truncate">
+                                    {vStatus
+                                      ? vStatus.detected
+                                        ? `Detected: ${vStatus.colorName} ${isEye ? 'eyes' : 'hair'} (${Math.round(vStatus.confidence * 100)}%)`
+                                        : 'Needs Manual Correction'
+                                      : 'Waiting for frame render...'}
+                                  </div>
+                                  <div className="text-[10px] text-[var(--vx-text-muted)] leading-tight">
+                                    {vStatus?.reason || 'Automatic detection runs live per frame.'}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            {vStatus && !vStatus.detected && !manualOn && (
+                              <div className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 flex items-center justify-between gap-2">
+                                <span className="text-[10px] text-amber-200 leading-tight">
+                                  Glow paused safely to avoid wrong pixels.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateEffectParam(clip.id, eff.id, 'manualCorrection', true)}
+                                  className="px-2 py-1 rounded bg-amber-500 text-slate-950 text-[10px] font-bold shrink-0"
+                                >
+                                  Manual Fix
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap gap-1.5">
+                              {onStartPickVisionPoint && isEye && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onStartPickVisionPoint(clip.id, eff.id, 'leftEyeX', 'leftEyeY', 'Left Eye')
+                                    }
+                                    className="px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-sky-500 text-[10px] font-semibold inline-flex items-center gap-1"
+                                  >
+                                    <Crosshair className="w-3 h-3 text-sky-400" />
+                                    <span>Pick Left Eye</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onStartPickVisionPoint(clip.id, eff.id, 'rightEyeX', 'rightEyeY', 'Right Eye')
+                                    }
+                                    className="px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-sky-500 text-[10px] font-semibold inline-flex items-center gap-1"
+                                  >
+                                    <Crosshair className="w-3 h-3 text-sky-400" />
+                                    <span>Pick Right Eye</span>
+                                  </button>
+                                </>
+                              )}
+                              {onStartPickVisionPoint && !isEye && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onStartPickVisionPoint(clip.id, eff.id, 'hairCenterX', 'hairCenterY', 'Hair Region')
+                                  }
+                                  className="px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-amber-500 text-[10px] font-semibold inline-flex items-center gap-1"
+                                >
+                                  <Crosshair className="w-3 h-3 text-amber-400" />
+                                  <span>Pick Hair Region</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => updateEffectParam(clip.id, eff.id, 'trackingEnabled', !trackingOn)}
+                                className={`px-2 py-1 rounded border text-[10px] font-semibold ${
+                                  trackingOn
+                                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                                    : 'border-[var(--vx-border)] bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)]'
+                                }`}
+                              >
+                                {trackingOn ? 'Tracking: On' : 'Tracking: Off'}
+                              </button>
+                              {canTrackVideo && (
+                                <button
+                                  type="button"
+                                  disabled={visionTrackPct !== null}
+                                  onClick={handleTrackVisionClip}
+                                  className="px-2 py-1 rounded bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-[10px] font-semibold"
+                                >
+                                  {visionTrackPct !== null ? `Tracking ${visionTrackPct}%` : 'Track Video'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => resetSingleEffect(clip.id, eff.id)}
+                                className="px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-rose-400 text-[10px] font-semibold inline-flex items-center gap-1"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Reset</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {eff.enabled && def && (
                         <div className="space-y-2.5 pt-1 border-t border-[var(--vx-border)]">
@@ -2239,6 +2527,22 @@ export const RightInspectorPanel: React.FC<{
                 </div>
                 {clip.beatSync?.enabled && (
                   <div className="p-2.5 rounded-xl bg-[var(--vx-surface-2)] border border-rose-500/30 space-y-2">
+                    <select
+                      value={clip.beatSync.preset || ''}
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          applyBeatPresetToClip(clip.id, e.target.value as BeatAnimationPresetId);
+                        }
+                      }}
+                      className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)] text-xs font-semibold"
+                    >
+                      <option value="">Select 15 Beat Animation Presets...</option>
+                      {BEAT_ANIMATION_PRESETS.map((bp) => (
+                        <option key={bp.id} value={bp.id}>
+                          {bp.name}
+                        </option>
+                      ))}
+                    </select>
                     <div className="grid grid-cols-2 gap-1.5">
                       <select
                         value={clip.beatSync.beatFilter}
@@ -2270,6 +2574,22 @@ export const RightInspectorPanel: React.FC<{
                     )}
                     {renderSlider('Brightness Flash', clip.beatSync.brightnessFlash, 0, 100, (v) =>
                       updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), brightnessFlash: v } }), false),
+                      { unit: '%' }
+                    )}
+                    {renderSlider('Beat Blur', clip.beatSync.blurAmount ?? 0, 0, 40, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), blurAmount: v } }), false),
+                      { unit: 'px' }
+                    )}
+                    {renderSlider('Beat RGB Split', clip.beatSync.rgbSplitAmount ?? 0, 0, 35, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), rgbSplitAmount: v } }), false),
+                      { unit: 'px' }
+                    )}
+                    {renderSlider('Beat Glitch', clip.beatSync.glitchAmount ?? 0, 0, 100, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), glitchAmount: v } }), false),
+                      { unit: '%' }
+                    )}
+                    {renderSlider('Shake Impact', clip.beatSync.impactForce ?? 0, 0, 100, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), impactForce: v } }), false),
                       { unit: '%' }
                     )}
                     {renderSlider('Shape Bounce', clip.beatSync.shapeBounce, 0, 80, (v) =>

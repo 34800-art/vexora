@@ -334,7 +334,27 @@ export type EffectCategory =
   | 'Time Effects'
   | 'Audio Reactive'
   | 'Cinematic'
-  | 'Transitions and Movement';
+  | 'Transitions and Movement'
+  | 'FREE EFFECTS'
+  | 'BLUR'
+  | 'DISTORTION'
+  | 'LIGHTING'
+  | 'COLOR'
+  | 'STYLIZATION'
+  | 'MOTION'
+  | 'GLITCH'
+  | 'TEXT EFFECTS'
+  | 'SHADOWS AND GLOW'
+  | 'SHARPENING'
+  | 'NOISE AND TEXTURE'
+  | 'MASKING'
+  | 'COMPOSITING'
+  | 'CHROMATIC EFFECTS'
+  | 'CAMERA EFFECTS'
+  | 'ATMOSPHERIC EFFECTS'
+  | 'GEOMETRIC EFFECTS'
+  | 'AUDIO REACTIVE EFFECTS'
+  | 'CUSTOM EFFECTS';
 
 export type EffectStyleTag =
   | 'After Effects Style'
@@ -538,7 +558,8 @@ export type ClipKind =
   | 'mask-layer'
   | '3d'
   | '3d-object'
-  | 'generator';
+  | 'generator'
+  | 'compound';
 
 export type OverlayCategoryType =
   | 'video'
@@ -551,6 +572,26 @@ export type OverlayCategoryType =
   | 'custom'
   | 'text';
 
+export type BeatType = 'kick' | 'snare' | 'peak' | 'manual' | 'bar';
+export type BeatTimeSignature = '4/4' | '3/4' | '6/8';
+export type BeatPatternId = 'none' | 'four-on-floor' | 'trap-kick-snare' | 'halftime' | 'buildup-ramp' | 'custom';
+export type BeatAnimationPresetId =
+  | 'beat-zoom'
+  | 'beat-shake'
+  | 'beat-flash'
+  | 'beat-blur'
+  | 'beat-rotation'
+  | 'beat-pulse'
+  | 'beat-bounce'
+  | 'beat-rgb-split'
+  | 'beat-glitch'
+  | 'beat-velocity'
+  | 'beat-strobe'
+  | 'beat-scale'
+  | 'beat-spin'
+  | 'beat-impact'
+  | 'beat-transition';
+
 export interface BeatMarker {
   id: string;
   time: number; // timeline seconds
@@ -559,6 +600,8 @@ export interface BeatMarker {
   isStrong: boolean;
   color: string;
   label?: string;
+  beatType?: BeatType;
+  locked?: boolean;
 }
 
 export interface BeatDetectionSettings {
@@ -571,16 +614,30 @@ export interface BeatDetectionSettings {
   markerColor: string;
   markerSize: 'sm' | 'md' | 'lg';
   estimatedBpm: number;
+  bpmOverride?: number; // 0 = use detected/default
+  beatOffset?: number; // seconds
+  timeSignature?: BeatTimeSignature;
+  showBeatGrid?: boolean;
+  beatPattern?: BeatPatternId;
+  customPatternSteps?: boolean[];
 }
 
 export interface BeatSyncConfig {
   enabled: boolean;
+  preset?: BeatAnimationPresetId | 'custom';
   audioTrackId?: string | 'all';
   beatFilter: 'all' | 'strong';
   intensity: number; // 0..200%
   decayMs: number; // 80..600ms
   scalePulse: number; // 0..60%
   brightnessFlash: number; // 0..100%
+  flashColor?: string;
+  blurAmount?: number; // 0..40 px
+  rgbSplitAmount?: number; // 0..35 px
+  glitchAmount?: number; // 0..100%
+  velocityBoost?: number; // 0..150%
+  impactForce?: number; // 0..100%
+  strobeRate?: number; // 0..100%
   textAppear: boolean;
   shapeBounce: number; // 0..80px
   imageZoom: number; // 0..50%
@@ -588,6 +645,11 @@ export interface BeatSyncConfig {
   particleReact: number; // 0..200%
   rotationStep: number; // -45..45 deg
   opacityPulse: number; // 0..60%
+}
+
+export interface CompoundClipData {
+  tracks: Track[];
+  clips: Clip[];
 }
 
 export interface Clip {
@@ -634,6 +696,7 @@ export interface Clip {
   lutData?: Lut3D | null;
   generatorColor?: string;
   beatSync?: BeatSyncConfig;
+  compoundData?: CompoundClipData | null;
 }
 
 export interface Track {
@@ -695,10 +758,77 @@ export interface Project {
   beatMarkers?: BeatMarker[];
   beatSettings?: BeatDetectionSettings;
   beatSnapping?: boolean;
+  loopEnabled?: boolean;
+  loopStart?: number;
+  loopEnd?: number;
   thumbnailUrl?: string;
   createdAt: number;
   updatedAt: number;
   version: string;
+}
+
+export type ImportFolderId =
+  | 'SHAKES'
+  | 'PRESETS'
+  | 'LUTS'
+  | 'OVERLAYS'
+  | 'TRANSITIONS'
+  | 'TEXTURES'
+  | 'AUDIO'
+  | 'FONTS'
+  | 'ASSETS';
+
+export type ImportedAssetKind =
+  | 'shake'
+  | 'preset'
+  | 'lut'
+  | 'overlay'
+  | 'transition'
+  | 'texture'
+  | 'audio'
+  | 'font'
+  | 'image'
+  | 'video'
+  | 'other';
+
+export interface AECompatibilityReport {
+  detectedAeFiles: string[];
+  blockedScripts: string[];
+  importedCount: number;
+  skippedCount: number;
+  notes: string[];
+}
+
+export interface ImportedPackRecord {
+  id: string;
+  name: string;
+  sourceType: 'zip' | 'after-effects-pack' | 'assets' | 'presets' | 'lut' | 'overlays' | 'audio';
+  importedAt: number;
+  assetCount: number;
+  categories: ImportFolderId[];
+  thumbnailUrl?: string;
+  aeReport?: AECompatibilityReport;
+}
+
+export interface ImportedAssetItem {
+  id: string;
+  packId: string;
+  name: string;
+  folder: ImportFolderId;
+  assetKind: ImportedAssetKind;
+  mimeType: string;
+  size: number;
+  ext: string;
+  blobKey?: string;
+  thumbnailUrl?: string;
+  lutData?: Lut3D;
+  presetEffects?: Omit<EffectInstance, 'id'>[];
+  fontFamily?: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  description?: string;
+  createdAt: number;
 }
 
 export interface EffectPreset {

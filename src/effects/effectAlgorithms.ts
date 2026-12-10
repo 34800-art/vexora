@@ -1,5 +1,7 @@
 import { EffectInstance, Lut3D } from '../types/vexora';
 import { clamp, fbm2D, hexToRgb, lerp, rgbToHsv, seededRandom, smoothNoise2D } from '../utils/math';
+import { applyEyeGlowToCanvas, applyHairGlowToCanvas } from '../engine/visionSegmentation';
+import { ADVANCED_MOTION_IDS, applyAdvancedEffectToCanvas, computeAdvancedMotionDelta } from './advancedEffects';
 
 export interface EffectRenderContext {
   time: number; // local clip time in seconds
@@ -9,6 +11,7 @@ export interface EffectRenderContext {
   lutData?: Lut3D | null;
   backgroundCanvas?: HTMLCanvasElement | null;
   resolveLayerCanvas?: (clipId: string) => HTMLCanvasElement | null;
+  trackKey?: string;
 }
 
 export interface MotionTransformDelta {
@@ -360,6 +363,8 @@ export function computeMotionEffectDelta(
       const stretch = numParam(p, 'stretch', 22) / 100;
       const spd = numParam(p, 'speed', 2.0);
       delta.dScale *= 1 + Math.sin(time * spd * Math.PI * 2) * stretch * 0.25;
+    } else {
+      computeAdvancedMotionDelta(id, p, time, duration, delta);
     }
   }
 
@@ -641,8 +646,25 @@ export function applyEffectsToCanvas(
         'smooth-zoom', '3d-rotation', '3d-transform', 'posterize-time',
         'audio-reactive-pulse', 'orbit-motion', 'spiral-motion', 'follow-path',
         'perspective-zoom', 'wave-motion', 'spring-motion', 'follow-object', 'layer-echo',
-      ].includes(id)
+      ].includes(id) ||
+      ADVANCED_MOTION_IDS.has(id)
     ) {
+      continue;
+    }
+
+    if (id === 'eye-glow') {
+      const instanceKey = ctxInfo.trackKey ? `${ctxInfo.trackKey}:${eff.id}` : eff.id;
+      applyEyeGlowToCanvas(canvas, ctx, w, h, p, ctxInfo.time, instanceKey);
+      continue;
+    }
+
+    if (id === 'hair-glow') {
+      const instanceKey = ctxInfo.trackKey ? `${ctxInfo.trackKey}:${eff.id}` : eff.id;
+      applyHairGlowToCanvas(canvas, ctx, w, h, p, ctxInfo.time, instanceKey);
+      continue;
+    }
+
+    if (applyAdvancedEffectToCanvas(id, p, canvas, ctx, w, h, ctxInfo)) {
       continue;
     }
 

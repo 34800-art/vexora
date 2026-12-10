@@ -28,7 +28,18 @@ let _maskCanvas: HTMLCanvasElement | null = null;
 let _adjCanvas: HTMLCanvasElement | null = null;
 let _dryCanvas: HTMLCanvasElement | null = null;
 
-function ensureCanvas(slot: 'layer' | 'mask' | 'adj' | 'dry', w: number, h: number): HTMLCanvasElement {
+function ensureCanvas(
+  slot: 'layer' | 'mask' | 'adj' | 'dry',
+  w: number,
+  h: number,
+  isNested = false
+): HTMLCanvasElement {
+  if (isNested) {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, w);
+    c.height = Math.max(1, h);
+    return c;
+  }
   const ref =
     slot === 'layer'
       ? _layerCanvas
@@ -746,7 +757,8 @@ async function renderSceneInternal(
   targetCanvas: HTMLCanvasElement,
   project: Project,
   options: RenderFrameOptions,
-  skipEffectsAndFilters: boolean
+  skipEffectsAndFilters: boolean,
+  isNested = false
 ): Promise<void> {
   const { width, height, time, seekVideos = false, selectedClipId, selectedClipIds = [], showMaskOverlay, transparentBackground = false } = options;
   if (targetCanvas.width !== width || targetCanvas.height !== height) {
@@ -878,6 +890,7 @@ async function renderSceneInternal(
           lutData: clip.lutData,
           backgroundCanvas: targetCanvas,
           resolveLayerCanvas,
+          trackKey: clip.id,
         });
         for (const flt of clip.filters || []) {
           applyFilterInstanceToCanvas(adj, flt);
@@ -937,8 +950,33 @@ async function renderSceneInternal(
         }
       }
 
-      const layer = ensureCanvas('layer', width, height);
-      const hasContent = drawVisualSourceToCanvas(layer, clip, localTime, mediaKindMap, beatEval);
+      const layer = ensureCanvas('layer', width, height, isNested);
+      let hasContent = false;
+      if (clip.kind === 'compound' && clip.compoundData) {
+        const subTime = computeClipSourceTime(clip, localTime);
+        const subProject: Project = {
+          ...project,
+          tracks: clip.compoundData.tracks,
+          clips: clip.compoundData.clips,
+        };
+        await renderSceneInternal(
+          layer,
+          subProject,
+          {
+            ...options,
+            time: subTime,
+            transparentBackground: true,
+            showMaskOverlay: false,
+            selectedClipId: null,
+            selectedClipIds: [],
+          },
+          skipEffectsAndFilters,
+          true
+        );
+        hasContent = clip.compoundData.clips.length > 0;
+      } else {
+        hasContent = drawVisualSourceToCanvas(layer, clip, localTime, mediaKindMap, beatEval);
+      }
       if (!hasContent) continue;
 
       if (!skipEffectsAndFilters) {
@@ -962,6 +1000,37 @@ async function renderSceneInternal(
           }
         }
 
+        // Inject beat-driven optical effects (Beat Blur, Beat RGB Split, Beat Glitch)
+        if (clip.beatSync?.enabled && beatEval.pulse > 0.01) {
+          if (beatEval.blurPx > 0.35) {
+            resolvedEffects.push({
+              id: `beat-blur-${clip.id}`,
+              effectId: 'gaussian-blur',
+              name: 'Beat Blur',
+              enabled: true,
+              params: { blurAmount: beatEval.blurPx, horizontal: 100, vertical: 100, quality: 'fast', repeatEdgePixels: true },
+            });
+          }
+          if (beatEval.rgbSplitPx > 0.4) {
+            resolvedEffects.push({
+              id: `beat-rgb-${clip.id}`,
+              effectId: 'rgb-split',
+              name: 'Beat RGB Split',
+              enabled: true,
+              params: { amount: beatEval.rgbSplitPx, angle: 0, edgeOnly: false, blendStrength: 95 },
+            });
+          }
+          if (beatEval.glitchAmt > 0.04) {
+            resolvedEffects.push({
+              id: `beat-glitch-${clip.id}`,
+              effectId: 'crt-glitch',
+              name: 'Beat Glitch',
+              enabled: true,
+              params: { intensity: Math.round(beatEval.glitchAmt * 100) },
+            });
+          }
+        }
+
         applyEffectsToCanvas(layer, resolvedEffects, {
           time: localTime,
           duration: clip.duration,
@@ -970,6 +1039,7 @@ async function renderSceneInternal(
           lutData: clip.lutData,
           backgroundCanvas: targetCanvas,
           resolveLayerCanvas,
+          trackKey: clip.id,
         });
 
         for (const flt of filtersToApply) {
@@ -1049,8 +1119,9 @@ async function renderSceneInternal(
         }
       }
 
-      // Per-clip Beat Sync Reactions (100% Free Beat Sync Engine)
+      // Per-clip Beat Sync Reactions (100% Free Beat Sync Engine — all 15 Presets)
       let beatScaleMul = 1;
+      let beatDxPx = 0;
       let beatDyPx = 0;
       let beatRotDeg = 0;
       let beatOpacityMul = 1;
@@ -1058,8 +1129,10 @@ async function renderSceneInternal(
       if (!skipEffectsAndFilters && clip.beatSync?.enabled && beatEval.pulse > 0.005) {
         const bs = clip.beatSync;
         const p = beatEval.pulse;
-        beatScaleMul += (p * ((bs.scalePulse || 0) + (bs.imageZoom || 0))) / 100;
-        beatDyPx -= p * (bs.shapeBounce || 0) * (height / 1080);
+        const velSurge = ((bs.velocityBoost || 0) / 100) * 0.18;
+        beatScaleMul += (p * ((bs.scalePulse || 0) + (bs.imageZoom || 0))) / 100 + p * velSurge;
+        beatDxPx += beatEval.shakeX * (width / 1920);
+        beatDyPx += beatEval.shakeY * (height / 1080) - p * (bs.shapeBounce || 0) * (height / 1080);
         if (Math.abs(bs.rotationStep || 0) > 0.01) {
           const dir = beatEval.beatCountSoFar % 2 === 0 ? 1 : -1;
           beatRotDeg += dir * p * (bs.rotationStep || 0);
@@ -1067,7 +1140,7 @@ async function renderSceneInternal(
         if ((bs.opacityPulse || 0) > 0.5) {
           beatOpacityMul = clamp(1 - (1 - p) * (bs.opacityPulse / 100) * 0.65, 0.15, 1);
         }
-        beatFlashAmt = clamp((p * (bs.brightnessFlash || 0)) / 100, 0, 1);
+        beatFlashAmt = clamp((p * (bs.brightnessFlash || 0)) / 100 + beatEval.strobeAlpha, 0, 1);
       }
 
       const drawSingleTransform = (
@@ -1078,7 +1151,7 @@ async function renderSceneInternal(
         overrideDelta = motionDelta,
         scaleMulExtra = 1
       ) => {
-        const adj = ensureCanvas('adj', width, height);
+        const adj = ensureCanvas('adj', width, height, isNested);
         const actx = adj.getContext('2d')!;
         actx.clearRect(0, 0, width, height);
 
@@ -1092,7 +1165,7 @@ async function renderSceneInternal(
         const ax = (overrideTf.anchorX || 0) * width;
         const ay = (overrideTf.anchorY || 0) * height;
         actx.translate(
-          width / 2 + overrideTf.x + followDx + overrideDelta.dx * (width / 1920) + dxExtra + ax,
+          width / 2 + overrideTf.x + followDx + beatDxPx + overrideDelta.dx * (width / 1920) + dxExtra + ax,
           height / 2 + overrideTf.y + followDy + beatDyPx + overrideDelta.dy * (height / 1080) + dyExtra + ay
         );
         actx.rotate(((overrideTf.rot + overrideDelta.dRotation + beatRotDeg) * Math.PI) / 180);
@@ -1129,7 +1202,8 @@ async function renderSceneInternal(
         if (beatFlashAmt > 0.02) {
           actx.save();
           actx.globalCompositeOperation = 'lighter';
-          actx.fillStyle = `rgba(255, 255, 255, ${(beatFlashAmt * 0.55).toFixed(3)})`;
+          actx.globalAlpha = clamp(beatFlashAmt * 0.6, 0, 0.9);
+          actx.fillStyle = clip.beatSync?.flashColor || '#ffffff';
           actx.fillRect(0, 0, width, height);
           actx.restore();
         }

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useVexora } from '../state/useVexoraStore';
 import { clamp } from '../utils/math';
+import { EffectsLayoutMode } from './EffectsBrowser';
 import { ExportModal } from './ExportModal';
 import { LeftLibraryPanel, LeftTab } from './LeftLibraryPanel';
 import { PreviewPlayer } from './PreviewPlayer';
@@ -63,6 +64,8 @@ export const EditorWorkspace: React.FC<{
     pasteCopiedClip,
     freezeFrameAtPlayhead,
     updateClip,
+    requestedLeftTab,
+    requestedRightTab,
     openEditorLeftTab,
     addBeatMarkerAtPlayhead,
     settings,
@@ -77,6 +80,11 @@ export const EditorWorkspace: React.FC<{
   const [showRight, setShowRight] = useState(settings.interfacePrefs.showRightPanel);
   const [showTimeline, setShowTimeline] = useState(settings.interfacePrefs.showTimeline);
 
+  const [activeLeftTab, setActiveLeftTab] = useState<LeftTab>('media');
+  const [effectsLayoutMode, setEffectsLayoutMode] = useState<EffectsLayoutMode>('expanded');
+  const [effectsWidthPct, setEffectsWidthPct] = useState(70);
+  const [isDraggingPane, setIsDraggingPane] = useState(false);
+
   const [tabletLeftOpen, setTabletLeftOpen] = useState(false);
   const [tabletRightOpen, setTabletRightOpen] = useState(false);
 
@@ -89,14 +97,59 @@ export const EditorWorkspace: React.FC<{
   const [saveAsName, setSaveAsName] = useState('');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [trackingPickMode, setTrackingPickMode] = useState(false);
+  const [visionPickTarget, setVisionPickTarget] = useState<{
+    clipId: string;
+    effectId: string;
+    paramX: string;
+    paramY: string;
+    label: string;
+  } | null>(null);
 
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const projectInputRef = useRef<HTMLInputElement | null>(null);
+  const activeLeftTabRef = useRef<LeftTab>(activeLeftTab);
+  activeLeftTabRef.current = activeLeftTab;
+
+  useEffect(() => {
+    if (!requestedLeftTab?.tab) return;
+    const tab = requestedLeftTab.tab as LeftTab;
+    setActiveLeftTab(tab);
+    setShowLeft(true);
+    setTabletLeftOpen(true);
+    if (tab === 'effects') {
+      setEffectsLayoutMode((prev) => (prev === 'fullscreen' ? 'fullscreen' : 'expanded'));
+    }
+  }, [requestedLeftTab]);
+
+  useEffect(() => {
+    if (!requestedRightTab?.tab) return;
+    setShowRight(true);
+    if (activeLeftTabRef.current === 'effects') {
+      setEffectsLayoutMode('compact');
+    }
+  }, [requestedRightTab]);
+
+  const handleLeftTabChange = useCallback((tab: LeftTab) => {
+    setActiveLeftTab(tab);
+    if (tab === 'effects') {
+      setEffectsLayoutMode((prev) => (prev === 'fullscreen' ? 'fullscreen' : 'expanded'));
+    }
+  }, []);
+
+  const handleCloseEffects = useCallback(() => {
+    setEffectsLayoutMode('expanded');
+    setTabletLeftOpen(false);
+    openEditorLeftTab('media');
+  }, [openEditorLeftTab]);
 
   const openLeftSection = useCallback(
     (tab: LeftTab) => {
       setShowLeft(true);
       setTabletLeftOpen(true);
+      setActiveLeftTab(tab);
+      if (tab === 'effects') {
+        setEffectsLayoutMode((prev) => (prev === 'fullscreen' ? 'fullscreen' : 'expanded'));
+      }
       openEditorLeftTab(tab);
       setLeftTabKey({ tab, nonce: Date.now() });
     },
@@ -113,8 +166,33 @@ export const EditorWorkspace: React.FC<{
     notify(`Switched workspace to ${next === 'basic' ? 'Basic' : 'Advanced'} Mode.`, 'info');
   };
 
+  const isAnyPickMode = trackingPickMode || Boolean(visionPickTarget);
+
   const handlePickTrackingPoint = useCallback(
     (nx: number, ny: number) => {
+      if (visionPickTarget) {
+        const px = Number((nx * 100).toFixed(2));
+        const py = Number((ny * 100).toFixed(2));
+        updateClip(visionPickTarget.clipId, (c) => ({
+          ...c,
+          effects: c.effects.map((e) =>
+            e.id === visionPickTarget.effectId
+              ? {
+                  ...e,
+                  params: {
+                    ...e.params,
+                    manualCorrection: true,
+                    [visionPickTarget.paramX]: px,
+                    [visionPickTarget.paramY]: py,
+                  },
+                }
+              : e
+          ),
+        }));
+        notify(`${visionPickTarget.label} anchored at (${Math.round(px)}%, ${Math.round(py)}%) with Manual Correction enabled`, 'success');
+        setVisionPickTarget(null);
+        return;
+      }
       if (!selectedClipId) return;
       updateClip(selectedClipId, (c) => ({
         ...c,
@@ -135,7 +213,15 @@ export const EditorWorkspace: React.FC<{
       setTrackingPickMode(false);
       notify(`Tracking point placed at (${Math.round(nx * 100)}%, ${Math.round(ny * 100)}%)`, 'success');
     },
-    [selectedClipId, updateClip, notify]
+    [selectedClipId, updateClip, notify, visionPickTarget]
+  );
+
+  const handleStartPickVisionPoint = useCallback(
+    (clipId: string, effectId: string, paramX: string, paramY: string, label: string) => {
+      setTrackingPickMode(false);
+      setVisionPickTarget({ clipId, effectId, paramX, paramY, label });
+    },
+    []
   );
 
   useEffect(() => {
@@ -219,6 +305,7 @@ export const EditorWorkspace: React.FC<{
       } else if (e.key === 'Escape') {
         setOpenMenu('none');
         setTrackingPickMode(false);
+        setEffectsLayoutMode((cur) => (cur === 'fullscreen' ? 'expanded' : cur));
       }
     };
 
@@ -241,6 +328,10 @@ export const EditorWorkspace: React.FC<{
     addBeatMarkerAtPlayhead,
   ]);
 
+  const isEffectsActive = showLeft && activeLeftTab === 'effects';
+  const isEffectsExpanded = isEffectsActive && effectsLayoutMode === 'expanded';
+  const isEffectsFullscreen = isEffectsActive && effectsLayoutMode === 'fullscreen';
+
   const startResize = (e: React.PointerEvent, axis: 'x-left' | 'x-right' | 'y-timeline') => {
     e.preventDefault();
     const startX = e.clientX;
@@ -248,10 +339,18 @@ export const EditorWorkspace: React.FC<{
     const initLeft = leftWidth;
     const initRight = rightWidth;
     const initTimeline = timelineHeight;
+    const expandingEffects = isEffectsExpanded;
+    setIsDraggingPane(true);
 
     const onMove = (ev: PointerEvent) => {
       if (axis === 'x-left') {
-        setLeftWidth(clamp(initLeft + (ev.clientX - startX), 240, 520));
+        if (expandingEffects) {
+          const vw = Math.max(window.innerWidth, 1);
+          const nextPct = clamp((ev.clientX / vw) * 100, 45, 82);
+          setEffectsWidthPct(Math.round(nextPct * 10) / 10);
+        } else {
+          setLeftWidth(clamp(initLeft + (ev.clientX - startX), 240, 520));
+        }
       } else if (axis === 'x-right') {
         setRightWidth(clamp(initRight - (ev.clientX - startX), 260, 520));
       } else {
@@ -259,6 +358,7 @@ export const EditorWorkspace: React.FC<{
       }
     };
     const onUp = () => {
+      setIsDraggingPane(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -457,7 +557,12 @@ export const EditorWorkspace: React.FC<{
         </header>
 
         <div className="h-[42%] min-h-[200px] shrink-0 border-b border-[var(--vx-border)]">
-          <PreviewPlayer compact trackingPickMode={trackingPickMode} onPickTrackingPoint={handlePickTrackingPoint} />
+          <PreviewPlayer
+            compact
+            trackingPickMode={isAnyPickMode}
+            pickPromptLabel={visionPickTarget ? `Click on ${visionPickTarget.label} in preview` : undefined}
+            onPickTrackingPoint={handlePickTrackingPoint}
+          />
         </div>
 
         <div className="flex-1 min-h-0">
@@ -478,13 +583,18 @@ export const EditorWorkspace: React.FC<{
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex-1 min-h-0 overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               {mobileSheet === 'inspect' ? (
                 <RightInspectorPanel
                   touchFriendly
                   trackingPickMode={trackingPickMode}
                   onStartPickTracking={() => {
+                    setVisionPickTarget(null);
                     setTrackingPickMode(true);
+                    setMobileSheet('none');
+                  }}
+                  onStartPickVisionPoint={(clipId, effectId, paramX, paramY, label) => {
+                    handleStartPickVisionPoint(clipId, effectId, paramX, paramY, label);
                     setMobileSheet('none');
                   }}
                 />
@@ -596,19 +706,40 @@ export const EditorWorkspace: React.FC<{
 
         <div className="flex-1 min-h-0 relative flex overflow-hidden">
           {tabletLeftOpen && (
-            <aside className="w-80 shrink-0 border-r border-[var(--vx-border)] h-full overflow-hidden">
-              <LeftLibraryPanel />
+            <aside
+              className={
+                activeLeftTab === 'effects' && effectsLayoutMode === 'fullscreen'
+                  ? 'fixed inset-0 z-[60] w-screen h-[100dvh] bg-[var(--vx-bg)] flex flex-col min-h-0 overflow-hidden transition-all duration-200 ease-out'
+                  : activeLeftTab === 'effects' && effectsLayoutMode === 'expanded'
+                  ? 'w-[70%] shrink-0 h-full min-h-0 flex flex-col border-r border-[var(--vx-border)] overflow-hidden transition-[width] duration-200 ease-out'
+                  : 'w-80 shrink-0 h-full min-h-0 flex flex-col border-r border-[var(--vx-border)] overflow-hidden transition-[width] duration-200 ease-out'
+              }
+            >
+              <LeftLibraryPanel
+                effectsLayoutMode={effectsLayoutMode}
+                onChangeEffectsLayout={setEffectsLayoutMode}
+                onTabChange={handleLeftTabChange}
+                onCloseEffects={handleCloseEffects}
+              />
             </aside>
           )}
           <div className="flex-1 min-w-0 h-full">
-            <PreviewPlayer trackingPickMode={trackingPickMode} onPickTrackingPoint={handlePickTrackingPoint} />
+            <PreviewPlayer
+              trackingPickMode={isAnyPickMode}
+              pickPromptLabel={visionPickTarget ? `Click on ${visionPickTarget.label} in preview` : undefined}
+              onPickTrackingPoint={handlePickTrackingPoint}
+            />
           </div>
           {tabletRightOpen && (
             <aside className="w-80 shrink-0 border-l border-[var(--vx-border)] h-full overflow-hidden">
               <RightInspectorPanel
                 touchFriendly
                 trackingPickMode={trackingPickMode}
-                onStartPickTracking={() => setTrackingPickMode((v) => !v)}
+                onStartPickTracking={() => {
+                  setVisionPickTarget(null);
+                  setTrackingPickMode((v) => !v);
+                }}
+                onStartPickVisionPoint={handleStartPickVisionPoint}
               />
             </aside>
           )}
@@ -738,8 +869,12 @@ export const EditorWorkspace: React.FC<{
             <button
               data-tutorial-target="toolbar-effects-btn"
               onClick={() => openLeftSection('effects')}
-              title="Open Effects Library"
-              className="min-h-[32px] px-2.5 rounded-lg bg-[var(--vx-surface-2)] hover:border-violet-500 border border-[var(--vx-border)] text-xs font-semibold inline-flex items-center gap-1 text-violet-300"
+              title="Open Expanded Effects Studio"
+              className={`min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition-colors ${
+                isEffectsActive
+                  ? 'border-violet-500 bg-violet-600/25 text-white'
+                  : 'bg-[var(--vx-surface-2)] hover:border-violet-500 border-[var(--vx-border)] text-violet-300'
+              }`}
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Effects</span>
@@ -832,22 +967,63 @@ export const EditorWorkspace: React.FC<{
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {showLeft && (
           <>
-            <aside style={{ width: leftWidth }} className="shrink-0 h-full overflow-hidden border-r border-[var(--vx-border)]">
-              <LeftLibraryPanel />
+            <aside
+              style={
+                isEffectsFullscreen
+                  ? undefined
+                  : isEffectsExpanded
+                  ? { width: `${effectsWidthPct}%` }
+                  : { width: leftWidth }
+              }
+              className={
+                isEffectsFullscreen
+                  ? 'fixed inset-0 z-[60] w-screen h-[100dvh] bg-[var(--vx-bg)] flex flex-col min-h-0 overflow-hidden transition-all duration-200 ease-out'
+                  : `shrink-0 h-full min-h-0 flex flex-col overflow-hidden border-r border-[var(--vx-border)] ${
+                      isDraggingPane ? '' : 'transition-[width] duration-200 ease-out'
+                    }`
+              }
+            >
+              <LeftLibraryPanel
+                effectsLayoutMode={effectsLayoutMode}
+                onChangeEffectsLayout={setEffectsLayoutMode}
+                onTabChange={handleLeftTabChange}
+                onCloseEffects={handleCloseEffects}
+              />
             </aside>
-            <div onPointerDown={(e) => startResize(e, 'x-left')} title="Drag to resize Library panel" className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-violet-500/60 transition-colors" />
+            {!isEffectsFullscreen && (
+              <div
+                onPointerDown={(e) => startResize(e, 'x-left')}
+                title={
+                  isEffectsExpanded
+                    ? 'Drag to resize Effects Studio width'
+                    : 'Drag to resize Library panel'
+                }
+                className="w-1.5 shrink-0 cursor-col-resize bg-transparent hover:bg-violet-500/60 transition-colors"
+              />
+            )}
           </>
         )}
 
         <main className="flex-1 min-w-0 h-full overflow-hidden">
-          <PreviewPlayer trackingPickMode={trackingPickMode} onPickTrackingPoint={handlePickTrackingPoint} />
+          <PreviewPlayer
+            trackingPickMode={isAnyPickMode}
+            pickPromptLabel={visionPickTarget ? `Click on ${visionPickTarget.label} in preview` : undefined}
+            onPickTrackingPoint={handlePickTrackingPoint}
+          />
         </main>
 
-        {showRight && (
+        {showRight && !isEffectsExpanded && !isEffectsFullscreen && (
           <>
             <div onPointerDown={(e) => startResize(e, 'x-right')} title="Drag to resize Inspector panel" className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-violet-500/60 transition-colors" />
             <aside style={{ width: rightWidth }} className="shrink-0 h-full overflow-hidden border-l border-[var(--vx-border)]">
-              <RightInspectorPanel trackingPickMode={trackingPickMode} onStartPickTracking={() => setTrackingPickMode((v) => !v)} />
+              <RightInspectorPanel
+                trackingPickMode={trackingPickMode}
+                onStartPickTracking={() => {
+                  setVisionPickTarget(null);
+                  setTrackingPickMode((v) => !v);
+                }}
+                onStartPickVisionPoint={handleStartPickVisionPoint}
+              />
             </aside>
           </>
         )}

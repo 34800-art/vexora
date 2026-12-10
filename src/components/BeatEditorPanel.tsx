@@ -1,29 +1,45 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Copy,
   Diamond,
+  Lock,
   Magnet,
   Music,
   Plus,
+  Repeat,
   Scissors,
   Sparkles,
   Trash2,
+  Unlock,
   Wand2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { getCachedAudioBuffer } from '../engine/audioEngine';
+import { BEAT_ANIMATION_PRESETS } from '../engine/beatEngine';
 import { useVexora } from '../state/useVexoraStore';
-import { BeatMarker } from '../types/vexora';
+import {
+  BeatAnimationPresetId,
+  BeatMarker,
+  BeatPatternId,
+  BeatTimeSignature,
+} from '../types/vexora';
 import { createDefaultBeatSettings, createDefaultBeatSyncConfig } from '../utils/defaults';
 import { clamp } from '../utils/math';
 
 export const BeatEditorPanel: React.FC = () => {
   const {
-    project,
+    activeProject: project,
     selectedClipId,
     currentTime,
     setCurrentTime,
+    selectedBeatIds,
+    toggleSelectBeat,
+    duplicateSelectedBeats,
+    deleteSelectedBeats,
+    toggleLockSelectedBeats,
+    generatePatternBeats,
     updateBeatSettings,
     runAutoBeatDetection,
     addBeatMarkerAtPlayhead,
@@ -34,7 +50,10 @@ export const BeatEditorPanel: React.FC = () => {
     autoCutClipAtBeats,
     snapSelectedKeyframesToBeats,
     snapClipTransitionsToBeats,
+    snapEffectsToBeats,
+    applyBeatPresetToClip,
     applyBeatPulseToClip,
+    setLoopRegion,
   } = useVexora();
 
   const [detectProgress, setDetectProgress] = useState<number | null>(null);
@@ -156,20 +175,22 @@ export const BeatEditorPanel: React.FC = () => {
 
     // Draw Beat Markers on top
     const markerR = settings.markerSize === 'lg' ? 5 : settings.markerSize === 'sm' ? 3 : 4;
+    const selectedSet = new Set(selectedBeatIds);
     for (const m of markers) {
       const mx = (m.time / totalSpan) * w;
       if (mx < -4 || mx > w + 4) continue;
+      const isSel = selectedSet.has(m.id);
       ctx.save();
-      ctx.strokeStyle = m.color || settings.markerColor || '#f43f5e';
-      ctx.globalAlpha = m.isStrong ? 0.95 : 0.6;
-      ctx.lineWidth = m.isStrong ? 2 : 1;
+      ctx.strokeStyle = isSel ? '#38bdf8' : (m.color || settings.markerColor || '#f43f5e');
+      ctx.globalAlpha = m.isStrong || isSel ? 0.95 : 0.6;
+      ctx.lineWidth = isSel ? 2.5 : m.isStrong ? 2 : 1;
       ctx.beginPath();
       ctx.moveTo(mx, m.isStrong ? 12 : 22);
       ctx.lineTo(mx, h);
       ctx.stroke();
 
       // Diamond handle at top
-      ctx.fillStyle = m.isStrong ? '#fbbf24' : (m.color || settings.markerColor || '#f43f5e');
+      ctx.fillStyle = isSel ? '#38bdf8' : m.isStrong ? '#fbbf24' : (m.color || settings.markerColor || '#f43f5e');
       ctx.beginPath();
       ctx.moveTo(mx, 14 - markerR);
       ctx.lineTo(mx + markerR, 14);
@@ -211,7 +232,10 @@ export const BeatEditorPanel: React.FC = () => {
       }
     }
     if (hit) {
-      setDraggingMarkerId(hit.id);
+      toggleSelectBeat(hit.id, e.shiftKey || e.ctrlKey || e.metaKey);
+      if (!hit.locked) {
+        setDraggingMarkerId(hit.id);
+      }
       setCurrentTime(hit.time);
     } else {
       setCurrentTime(tClick);
@@ -220,6 +244,8 @@ export const BeatEditorPanel: React.FC = () => {
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!draggingMarkerId) return;
+    const hit = markers.find((m) => m.id === draggingMarkerId);
+    if (hit?.locked) return;
     const nextT = timeFromClientX(e.clientX);
     updateBeatMarker(draggingMarkerId, { time: nextT }, false);
     setCurrentTime(nextT);
@@ -467,6 +493,157 @@ export const BeatEditorPanel: React.FC = () => {
         </div>
       </div>
 
+      {/* Tempo Override, Time Signature, Musical Grid & Pattern Generator */}
+      <div className="p-2.5 rounded-xl bg-[var(--vx-surface-2)] border border-[var(--vx-border)] space-y-2.5">
+        <div className="flex items-center justify-between">
+          <span className="font-bold text-[11px] text-sky-300">Tempo, Musical Bars & Pattern Generator</span>
+          <label className="inline-flex items-center gap-1 text-[10px]">
+            <input
+              type="checkbox"
+              checked={settings.showBeatGrid !== false}
+              onChange={(e) => updateBeatSettings({ showBeatGrid: e.target.checked })}
+              className="accent-sky-500"
+            />
+            <span>Timeline Grid</span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
+          <label className="space-y-0.5">
+            <span className="block text-[10px] text-[var(--vx-text-muted)]">BPM (0=Auto)</span>
+            <input
+              type="number"
+              min={0}
+              max={280}
+              value={settings.bpmOverride ?? 0}
+              onChange={(e) => updateBeatSettings({ bpmOverride: clamp(Number(e.target.value) || 0, 0, 280) })}
+              className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)] font-mono-num"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="block text-[10px] text-[var(--vx-text-muted)]">Beat Offset (s)</span>
+            <input
+              type="number"
+              step={0.05}
+              value={settings.beatOffset ?? 0}
+              onChange={(e) => updateBeatSettings({ beatOffset: Number(e.target.value) || 0 })}
+              className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)] font-mono-num"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="block text-[10px] text-[var(--vx-text-muted)]">Time Sig</span>
+            <select
+              value={settings.timeSignature || '4/4'}
+              onChange={(e) => updateBeatSettings({ timeSignature: e.target.value as BeatTimeSignature })}
+              className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)]"
+            >
+              <option value="4/4">4/4</option>
+              <option value="3/4">3/4</option>
+              <option value="6/8">6/8</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="space-y-1.5 pt-1 border-t border-[var(--vx-border)]">
+          <div className="flex items-center gap-1.5">
+            <select
+              value={settings.beatPattern || 'four-on-floor'}
+              onChange={(e) => updateBeatSettings({ beatPattern: e.target.value as BeatPatternId })}
+              className="flex-1 px-2 py-1.5 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface)] text-[11px]"
+            >
+              <option value="four-on-floor">Pattern: Four-on-the-Floor</option>
+              <option value="trap-kick-snare">Pattern: Trap Kick + Snare</option>
+              <option value="halftime">Pattern: Half-Time Drop</option>
+              <option value="buildup-ramp">Pattern: Buildup Acceleration</option>
+              <option value="custom">Pattern: Custom 8-Step</option>
+            </select>
+            <button
+              onClick={generatePatternBeats}
+              className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold shrink-0"
+            >
+              Generate
+            </button>
+          </div>
+          {(settings.beatPattern || 'four-on-floor') === 'custom' && (
+            <div className="grid grid-cols-8 gap-1">
+              {(settings.customPatternSteps || [true, false, true, false, true, false, true, false]).slice(0, 8).map((on, i) => (
+                <button
+                  key={i}
+                  onClick={() => {
+                    const base = [...(settings.customPatternSteps || [true, false, true, false, true, false, true, false])];
+                    base[i] = !base[i];
+                    updateBeatSettings({ customPatternSteps: base });
+                  }}
+                  className={`py-1 rounded text-[10px] font-mono-num font-bold border ${
+                    on
+                      ? 'bg-sky-500/30 border-sky-400 text-sky-200'
+                      : 'bg-[var(--vx-surface)] border-[var(--vx-border)] text-[var(--vx-text-muted)]'
+                  }`}
+                >
+                  {i + 1}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Loop Section In/Out Region */}
+      <div className="p-2.5 rounded-xl bg-[var(--vx-surface-2)] border border-[var(--vx-border)] space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="font-bold text-[11px] text-emerald-300 inline-flex items-center gap-1.5">
+            <Repeat className="w-3.5 h-3.5" />
+            <span>Loop Playback Section (In / Out)</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={Boolean(project.loopEnabled)}
+            onChange={(e) => setLoopRegion({ loopEnabled: e.target.checked })}
+            className="accent-emerald-500"
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-[var(--vx-text-muted)]">
+              <span>Loop In (s)</span>
+              <button
+                onClick={() => setLoopRegion({ loopStart: Number(currentTime.toFixed(2)), loopEnabled: true })}
+                className="text-emerald-300 hover:underline font-semibold"
+              >
+                Set @ Playhead
+              </button>
+            </div>
+            <input
+              type="number"
+              min={0}
+              step={0.1}
+              value={Number((project.loopStart ?? 0).toFixed(2))}
+              onChange={(e) => setLoopRegion({ loopStart: Math.max(0, Number(e.target.value) || 0) })}
+              className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)] font-mono-num"
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-[var(--vx-text-muted)]">
+              <span>Loop Out (s)</span>
+              <button
+                onClick={() => setLoopRegion({ loopEnd: Number(Math.max((project.loopStart ?? 0) + 0.5, currentTime).toFixed(2)), loopEnabled: true })}
+                className="text-emerald-300 hover:underline font-semibold"
+              >
+                Set @ Playhead
+              </button>
+            </div>
+            <input
+              type="number"
+              min={0}
+              step={0.1}
+              value={Number((project.loopEnd ?? 4).toFixed(2))}
+              onChange={(e) => setLoopRegion({ loopEnd: Math.max(0, Number(e.target.value) || 0) })}
+              className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)] font-mono-num"
+            />
+          </div>
+        </div>
+      </div>
+
       {/* Beat Synchronization Tools (Snapping, Auto-Cut, Keyframe & Transition Sync) */}
       <div className="p-2.5 rounded-xl bg-[var(--vx-surface-2)] border border-[var(--vx-border)] space-y-2">
         <div className="flex items-center justify-between">
@@ -519,16 +696,24 @@ export const BeatEditorPanel: React.FC = () => {
             <Wand2 className="w-3.5 h-3.5 text-violet-400" />
             <span>Align Clip Edges & Transitions to Beats</span>
           </button>
+          <button
+            onClick={() => snapEffectsToBeats()}
+            disabled={!selectedClip || markers.length === 0}
+            className="w-full py-1.5 px-2.5 rounded-lg bg-[var(--vx-surface)] hover:border-cyan-500 border border-[var(--vx-border)] font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-40"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Snap Clip Effects & Pulse to Beats</span>
+          </button>
         </div>
       </div>
 
-      {/* Selected Clip Beat-Synced Animations */}
+      {/* Selected Clip Beat-Synced Animations + 15 Editable Presets */}
       {selectedClip && selectedClip.kind !== 'audio' && (
-        <div className="p-2.5 rounded-xl bg-[var(--vx-surface-2)] border border-violet-500/35 space-y-2">
+        <div className="p-2.5 rounded-xl bg-[var(--vx-surface-2)] border border-violet-500/35 space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="font-bold text-[11px] flex items-center gap-1 text-violet-300">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Pulse Clip: {selectedClip.name}</span>
+            <span className="font-bold text-[11px] flex items-center gap-1 text-violet-300 truncate">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Beat Sync FX: {selectedClip.name}</span>
             </span>
             <input
               type="checkbox"
@@ -538,8 +723,31 @@ export const BeatEditorPanel: React.FC = () => {
             />
           </div>
 
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-semibold text-[var(--vx-text-muted)]">15 Editable Beat Animation Presets</div>
+            <div className="grid grid-cols-2 gap-1 max-h-36 overflow-y-auto pr-0.5">
+              {BEAT_ANIMATION_PRESETS.map((bp) => {
+                const isActive = selectedClip.beatSync?.enabled && selectedClip.beatSync?.preset === bp.id;
+                return (
+                  <button
+                    key={bp.id}
+                    onClick={() => applyBeatPresetToClip(selectedClip.id, bp.id as BeatAnimationPresetId)}
+                    title={bp.description}
+                    className={`px-2 py-1 rounded text-left text-[10px] font-semibold border transition-colors truncate ${
+                      isActive
+                        ? 'bg-violet-600 text-white border-violet-400'
+                        : 'bg-[var(--vx-surface)] border-[var(--vx-border)] hover:border-violet-500/50 text-[var(--vx-text)]'
+                    }`}
+                  >
+                    {bp.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {selectedClip.beatSync?.enabled && (
-            <div className="space-y-2">
+            <div className="space-y-2 pt-1 border-t border-[var(--vx-border)]">
               {(() => {
                 const bs = selectedClip.beatSync || createDefaultBeatSyncConfig();
                 return (
@@ -553,28 +761,58 @@ export const BeatEditorPanel: React.FC = () => {
                       <option value="strong">Trigger on Strong Beats Only</option>
                     </select>
                     {([
+                      ['Beat Intensity', 'intensity', 0, 200, '%'],
+                      ['Reaction Decay', 'decayMs', 80, 600, 'ms'],
                       ['Scale Pulse', 'scalePulse', 0, 60, '%'],
                       ['Flash Brightness', 'brightnessFlash', 0, 100, '%'],
+                      ['Beat Blur', 'blurAmount', 0, 40, 'px'],
+                      ['Beat RGB Split', 'rgbSplitAmount', 0, 35, 'px'],
+                      ['Beat Glitch', 'glitchAmount', 0, 100, '%'],
+                      ['Velocity Surge', 'velocityBoost', 0, 150, '%'],
+                      ['Shake Impact', 'impactForce', 0, 100, '%'],
+                      ['Strobe Rate', 'strobeRate', 0, 100, '%'],
                       ['Shape Bounce', 'shapeBounce', 0, 80, 'px'],
                       ['Image Beat Zoom', 'imageZoom', 0, 50, '%'],
+                      ['Opacity Pulse', 'opacityPulse', 0, 60, '%'],
                       ['Particle React', 'particleReact', 0, 200, '%'],
                       ['Rotation Kick', 'rotationStep', -45, 45, '°'],
-                    ] as const).map(([label, key, min, max, unit]) => (
-                      <label key={key} className="block space-y-0.5">
-                        <div className="flex justify-between text-[11px]">
-                          <span>{label}</span>
-                          <span className="font-mono-num">{bs[key]}{unit}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={min}
-                          max={max}
-                          value={bs[key]}
-                          onChange={(e) => applyBeatPulseToClip(selectedClip.id, { [key]: Number(e.target.value) })}
-                          className="vx-slider w-full"
-                        />
-                      </label>
-                    ))}
+                    ] as const).map(([label, key, min, max, unit]) => {
+                      const val = Number(bs[key] ?? 0);
+                      return (
+                        <label key={key} className="block space-y-0.5">
+                          <div className="flex justify-between text-[11px]">
+                            <span>{label}</span>
+                            <span className="font-mono-num">{val}{unit}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={min}
+                            max={max}
+                            value={val}
+                            onChange={(e) => applyBeatPulseToClip(selectedClip.id, { [key]: Number(e.target.value) })}
+                            className="vx-slider w-full"
+                          />
+                        </label>
+                      );
+                    })}
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span>Flash Tint</span>
+                      <input
+                        type="color"
+                        value={bs.flashColor || '#ffffff'}
+                        onChange={(e) => applyBeatPulseToClip(selectedClip.id, { flashColor: e.target.value })}
+                        className="w-7 h-5 rounded border border-[var(--vx-border)] bg-transparent"
+                      />
+                    </div>
+                    <label className="flex items-center justify-between text-[11px]">
+                      <span>Accelerate Transitions on Beat</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(bs.transitionOnBeat)}
+                        onChange={(e) => applyBeatPulseToClip(selectedClip.id, { transitionOnBeat: e.target.checked })}
+                        className="accent-violet-500"
+                      />
+                    </label>
                   </>
                 );
               })()}
@@ -583,55 +821,114 @@ export const BeatEditorPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Individual Beat Markers List for Exact Fine-Tuning */}
+      {/* Individual Beat Markers List for Exact Fine-Tuning + Multi-Select Actions */}
       {markers.length > 0 && (
         <div className="p-2.5 rounded-xl bg-[var(--vx-surface-2)] border border-[var(--vx-border)] space-y-1.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="font-bold text-[11px]">Beat Markers ({markers.length})</span>
-            <span className="text-[10px] text-[var(--vx-text-muted)]">Click to Jump</span>
+            <span className="text-[10px] text-[var(--vx-text-muted)]">Click Seek · Shift Multi</span>
           </div>
-          <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
-            {markers.slice(0, 120).map((m, idx) => (
-              <div
-                key={m.id}
-                onClick={() => setCurrentTime(m.time)}
-                className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[var(--vx-surface)] hover:border-rose-500/40 border border-transparent cursor-pointer"
+
+          {selectedBeatIds.length > 0 && (
+            <div className="flex items-center gap-1 p-1.5 rounded-lg bg-sky-500/10 border border-sky-500/30 text-[10px]">
+              <span className="font-bold text-sky-300 mr-auto">{selectedBeatIds.length} sel</span>
+              <button
+                onClick={duplicateSelectedBeats}
+                title="Duplicate Selected Beats"
+                className="px-1.5 py-0.5 rounded bg-[var(--vx-surface)] hover:bg-sky-600 hover:text-white inline-flex items-center gap-1 font-semibold"
               >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: m.isStrong ? '#fbbf24' : m.color }}
-                  />
-                  <span className="font-mono-num text-[11px]">{m.time.toFixed(2)}s</span>
-                  <span className="text-[10px] text-[var(--vx-text-muted)]">
-                    #{idx + 1} · {Math.round(m.strength * 100)}%
-                  </span>
+                <Copy className="w-2.5 h-2.5" /> Dup
+              </button>
+              <button
+                onClick={toggleLockSelectedBeats}
+                title="Lock / Unlock Selected Beats"
+                className="px-1.5 py-0.5 rounded bg-[var(--vx-surface)] hover:bg-amber-600 hover:text-white inline-flex items-center gap-1 font-semibold"
+              >
+                <Lock className="w-2.5 h-2.5" /> Lock
+              </button>
+              <button
+                onClick={deleteSelectedBeats}
+                title="Delete Selected Beats"
+                className="px-1.5 py-0.5 rounded bg-rose-600/25 text-rose-300 hover:bg-rose-600 hover:text-white inline-flex items-center gap-1 font-semibold"
+              >
+                <Trash2 className="w-2.5 h-2.5" /> Del
+              </button>
+            </div>
+          )}
+
+          <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
+            {markers.slice(0, 140).map((m, idx) => {
+              const isSel = selectedBeatIds.includes(m.id);
+              return (
+                <div
+                  key={m.id}
+                  onClick={(e) => {
+                    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                      toggleSelectBeat(m.id, true);
+                    } else {
+                      setCurrentTime(m.time);
+                    }
+                  }}
+                  className={`flex items-center justify-between gap-1.5 px-2 py-1 rounded border cursor-pointer ${
+                    isSel
+                      ? 'bg-sky-500/15 border-sky-400/50'
+                      : 'bg-[var(--vx-surface)] border-transparent hover:border-rose-500/40'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={isSel}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => toggleSelectBeat(m.id, true)}
+                      className="accent-sky-400"
+                    />
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: m.isStrong ? '#fbbf24' : m.color }}
+                    />
+                    <span className="font-mono-num text-[11px]">{m.time.toFixed(2)}s</span>
+                    <span className="text-[9px] px-1 rounded bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)] uppercase">
+                      {m.beatType || (m.source === 'manual' ? 'MAN' : 'HIT')}
+                    </span>
+                    <span className="text-[10px] text-[var(--vx-text-muted)]">#{idx + 1}</span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateBeatMarker(m.id, { locked: !m.locked });
+                      }}
+                      title={m.locked ? 'Unlock beat marker' : 'Lock beat marker'}
+                      className={`p-0.5 rounded ${m.locked ? 'text-amber-400' : 'text-[var(--vx-text-muted)] hover:text-white'}`}
+                    >
+                      {m.locked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateBeatMarker(m.id, { isStrong: !m.isStrong });
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                        m.isStrong ? 'bg-amber-500/20 text-amber-300' : 'bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)]'
+                      }`}
+                    >
+                      {m.isStrong ? 'STRONG' : 'SUB'}
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteBeatMarker(m.id);
+                      }}
+                      className="text-rose-400 hover:text-rose-300 px-1 text-[10px]"
+                      title="Delete beat marker"
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      updateBeatMarker(m.id, { isStrong: !m.isStrong });
-                    }}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                      m.isStrong ? 'bg-amber-500/20 text-amber-300' : 'bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)]'
-                    }`}
-                  >
-                    {m.isStrong ? 'STRONG' : 'SUB'}
-                  </button>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      deleteBeatMarker(m.id);
-                    }}
-                    className="text-rose-400 hover:text-rose-300 px-1 text-[10px]"
-                    title="Delete beat marker"
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

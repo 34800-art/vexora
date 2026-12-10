@@ -1,8 +1,8 @@
-import { EffectPreset, Project, VexoraSettings } from '../types/vexora';
+import { EffectPreset, ImportedAssetItem, ImportedPackRecord, Project, VexoraSettings } from '../types/vexora';
 import { createDefaultSettings, sanitizeProject } from '../utils/defaults';
 
 const DB_NAME = 'vexora_studio_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = {
   projects: 'projects',
@@ -10,6 +10,8 @@ const STORES = {
   presets: 'presets',
   settings: 'settings',
   autosave: 'autosave',
+  importedPacks: 'imported_packs',
+  importedAssets: 'imported_assets',
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -19,6 +21,8 @@ const memoryFallback = {
   presets: new Map<string, EffectPreset>(),
   settings: new Map<string, VexoraSettings>(),
   autosave: new Map<string, Project>(),
+  importedPacks: new Map<string, ImportedPackRecord>(),
+  importedAssets: new Map<string, ImportedAssetItem>(),
 };
 
 function hasIndexedDb(): boolean {
@@ -49,6 +53,12 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.autosave)) {
         db.createObjectStore(STORES.autosave);
+      }
+      if (!db.objectStoreNames.contains(STORES.importedPacks)) {
+        db.createObjectStore(STORES.importedPacks, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.importedAssets)) {
+        db.createObjectStore(STORES.importedAssets, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -353,5 +363,67 @@ export function parseProjectFile(jsonText: string): { project: Project | null; e
       project: null,
       error: err instanceof Error ? err.message : 'Unable to parse project JSON file.',
     };
+  }
+}
+
+export async function saveImportedPackToDb(pack: ImportedPackRecord): Promise<void> {
+  memoryFallback.importedPacks.set(pack.id, pack);
+  if (hasIndexedDb()) {
+    await idbPut(STORES.importedPacks, pack);
+  }
+}
+
+export async function listImportedPacksFromDb(): Promise<ImportedPackRecord[]> {
+  if (hasIndexedDb()) {
+    const items = await idbGetAll<ImportedPackRecord>(STORES.importedPacks);
+    return items.sort((a, b) => b.importedAt - a.importedAt);
+  }
+  return Array.from(memoryFallback.importedPacks.values()).sort((a, b) => b.importedAt - a.importedAt);
+}
+
+export async function renameImportedPackInDb(packId: string, name: string): Promise<void> {
+  const clean = name.trim();
+  if (!clean) return;
+  const all = await listImportedPacksFromDb();
+  const target = all.find((p) => p.id === packId);
+  if (!target) return;
+  await saveImportedPackToDb({ ...target, name: clean });
+}
+
+export async function saveImportedAssetToDb(asset: ImportedAssetItem): Promise<void> {
+  memoryFallback.importedAssets.set(asset.id, asset);
+  if (hasIndexedDb()) {
+    await idbPut(STORES.importedAssets, asset);
+  }
+}
+
+export async function listImportedAssetsFromDb(): Promise<ImportedAssetItem[]> {
+  if (hasIndexedDb()) {
+    const items = await idbGetAll<ImportedAssetItem>(STORES.importedAssets);
+    return items.sort((a, b) => b.createdAt - a.createdAt);
+  }
+  return Array.from(memoryFallback.importedAssets.values()).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function deleteImportedAssetFromDb(assetId: string): Promise<void> {
+  const all = await listImportedAssetsFromDb();
+  const found = all.find((a) => a.id === assetId);
+  if (found?.blobKey) {
+    await deleteMediaBlob(found.blobKey);
+  }
+  memoryFallback.importedAssets.delete(assetId);
+  if (hasIndexedDb()) {
+    await idbDelete(STORES.importedAssets, assetId);
+  }
+}
+
+export async function deleteImportedPackFromDb(packId: string): Promise<void> {
+  const assets = await listImportedAssetsFromDb();
+  for (const a of assets.filter((x) => x.packId === packId)) {
+    await deleteImportedAssetFromDb(a.id);
+  }
+  memoryFallback.importedPacks.delete(packId);
+  if (hasIndexedDb()) {
+    await idbDelete(STORES.importedPacks, packId);
   }
 }

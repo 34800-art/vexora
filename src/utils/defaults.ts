@@ -313,18 +313,32 @@ export function createDefaultBeatSettings(): BeatDetectionSettings {
     markerColor: '#f59e0b',
     markerSize: 'md',
     estimatedBpm: 0,
+    bpmOverride: 0,
+    beatOffset: 0,
+    timeSignature: '4/4',
+    showBeatGrid: true,
+    beatPattern: 'none',
+    customPatternSteps: [true, false, false, false, true, false, false, false],
   };
 }
 
 export function createDefaultBeatSyncConfig(): BeatSyncConfig {
   return {
     enabled: false,
+    preset: 'beat-zoom',
     audioTrackId: 'all',
     beatFilter: 'all',
     intensity: 100,
     decayMs: 220,
     scalePulse: 12,
     brightnessFlash: 20,
+    flashColor: '#ffffff',
+    blurAmount: 0,
+    rgbSplitAmount: 0,
+    glitchAmount: 0,
+    velocityBoost: 0,
+    impactForce: 0,
+    strobeRate: 0,
     textAppear: false,
     shapeBounce: 0,
     imageZoom: 0,
@@ -430,6 +444,7 @@ export function createDefaultClip(params: {
   transform3d?: Partial<Transform3DProps>;
   mask?: Partial<MaskConfig>;
   effectTarget?: Clip['effectTarget'];
+  compoundData?: Clip['compoundData'];
 }): Clip {
   return {
     id: params.id || generateId('clp'),
@@ -493,6 +508,7 @@ export function createDefaultClip(params: {
     lutData: null,
     generatorColor: params.generatorColor || '#7c3aed',
     beatSync: createDefaultBeatSyncConfig(),
+    compoundData: params.compoundData || null,
   };
 }
 
@@ -531,9 +547,50 @@ export function createEmptyProject(overrides?: Partial<ProjectSettings>): Projec
     beatMarkers: [],
     beatSettings: createDefaultBeatSettings(),
     beatSnapping: true,
+    loopEnabled: false,
+    loopStart: 0,
+    loopEnd: 4,
     createdAt: Date.now(),
     updatedAt: Date.now(),
     version: '1.0.0',
+  };
+}
+
+function sanitizeClipItem(c: Partial<Clip>, fallbackTrackId: string): Clip {
+  return {
+    ...createDefaultClip({
+      trackId: c.trackId || fallbackTrackId,
+      name: c.name || 'Clip',
+      kind: c.kind || 'video',
+      startTime: Number(c.startTime) || 0,
+      duration: Math.max(0.1, Number(c.duration) || 3),
+    }),
+    ...c,
+    blendMode: c.blendMode || 'source-over',
+    blendEnabled: c.blendEnabled !== false,
+    blendStrength: typeof c.blendStrength === 'number' ? c.blendStrength : 1,
+    stabilizeAmount: typeof c.stabilizeAmount === 'number' ? c.stabilizeAmount : 0,
+    adjust: { ...createDefaultAdjust(), ...(c.adjust || {}) },
+    borderShadow: { ...createDefaultBorderShadow(), ...(c.borderShadow || {}) },
+    transform: { ...createDefaultTransform(), ...(c.transform || {}) },
+    transform3d: { ...createDefaultTransform3D(), ...(c.transform3d || {}) },
+    mask: { ...createDefaultMask(), ...(c.mask || {}) },
+    audio: { ...createDefaultAudio(), ...(c.audio || {}) },
+    effects: Array.isArray(c.effects) ? c.effects : [],
+    filters: Array.isArray(c.filters) ? c.filters : [],
+    keyframes: c.keyframes && typeof c.keyframes === 'object' ? c.keyframes : {},
+    beatSync: c.beatSync ? { ...createDefaultBeatSyncConfig(), ...c.beatSync } : createDefaultBeatSyncConfig(),
+    compoundData: c.compoundData && Array.isArray(c.compoundData.tracks) && Array.isArray(c.compoundData.clips)
+      ? {
+          tracks: c.compoundData.tracks.map((t, idx) => ({
+            ...createDefaultTrack(t.type || 'video', idx + 1),
+            ...t,
+          })),
+          clips: c.compoundData.clips.map((inner) =>
+            sanitizeClipItem(inner, c.compoundData!.tracks[0]?.id || fallbackTrackId)
+          ),
+        }
+      : null,
   };
 }
 
@@ -545,6 +602,7 @@ export function sanitizeProject(raw: unknown): Project | null {
   }
 
   const base = createEmptyProject(obj.settings);
+  const fallbackTrackId = obj.tracks?.[0]?.id || base.tracks[0].id;
   return {
     ...base,
     ...obj,
@@ -559,30 +617,7 @@ export function sanitizeProject(raw: unknown): Project | null {
       ...createDefaultTrack(t.type || 'video', i + 1),
       ...t,
     })),
-    clips: obj.clips.map((c) => ({
-      ...createDefaultClip({
-        trackId: c.trackId || obj.tracks?.[0]?.id || base.tracks[0].id,
-        name: c.name || 'Clip',
-        kind: c.kind || 'video',
-        startTime: Number(c.startTime) || 0,
-        duration: Math.max(0.1, Number(c.duration) || 3),
-      }),
-      ...c,
-      blendMode: c.blendMode || 'source-over',
-      blendEnabled: c.blendEnabled !== false,
-      blendStrength: typeof c.blendStrength === 'number' ? c.blendStrength : 1,
-      stabilizeAmount: typeof c.stabilizeAmount === 'number' ? c.stabilizeAmount : 0,
-      adjust: { ...createDefaultAdjust(), ...(c.adjust || {}) },
-      borderShadow: { ...createDefaultBorderShadow(), ...(c.borderShadow || {}) },
-      transform: { ...createDefaultTransform(), ...(c.transform || {}) },
-      transform3d: { ...createDefaultTransform3D(), ...(c.transform3d || {}) },
-      mask: { ...createDefaultMask(), ...(c.mask || {}) },
-      audio: { ...createDefaultAudio(), ...(c.audio || {}) },
-      effects: Array.isArray(c.effects) ? c.effects : [],
-      filters: Array.isArray(c.filters) ? c.filters : [],
-      keyframes: c.keyframes && typeof c.keyframes === 'object' ? c.keyframes : {},
-      beatSync: c.beatSync ? { ...createDefaultBeatSyncConfig(), ...c.beatSync } : createDefaultBeatSyncConfig(),
-    })),
+    clips: obj.clips.map((c) => sanitizeClipItem(c, fallbackTrackId)),
     media: Array.isArray(obj.media) ? obj.media : [],
     beatMarkers: Array.isArray(obj.beatMarkers)
       ? obj.beatMarkers.map((bm) => ({
@@ -593,9 +628,14 @@ export function sanitizeProject(raw: unknown): Project | null {
           isStrong: Boolean(bm.isStrong),
           color: bm.color || '#f59e0b',
           label: bm.label,
+          beatType: bm.beatType,
+          locked: Boolean(bm.locked),
         }))
       : [],
     beatSettings: { ...createDefaultBeatSettings(), ...(obj.beatSettings || {}) },
     beatSnapping: obj.beatSnapping !== false,
+    loopEnabled: Boolean(obj.loopEnabled),
+    loopStart: Math.max(0, Number(obj.loopStart) || 0),
+    loopEnd: Math.max(0.2, Number(obj.loopEnd) || 4),
   };
 }

@@ -13,12 +13,16 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FolderTree,
+  Layers,
   Lock,
   Magnet,
   Maximize2,
   Plus,
   Redo2,
+  Repeat,
   Scissors,
+  Sparkles,
   Trash2,
   Undo2,
   Unlock,
@@ -27,6 +31,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { getMusicalBeatGridLines } from '../engine/beatEngine';
 import { getProjectDuration } from '../engine/exporter';
 import { useVexora } from '../state/useVexoraStore';
 import { BeatMarker, Clip, ClipKind, EasingType, Keyframe, MediaAsset, Track, TrackType } from '../types/vexora';
@@ -48,6 +53,7 @@ const TRACK_COLORS: Record<string, string> = {
   'mask-layer': 'from-indigo-600/90 to-slate-700/90 border-indigo-300/50',
   '3d-object': 'from-violet-700/90 to-sky-600/90 border-sky-300/50',
   generator: 'from-purple-600/85 to-violet-700/85 border-purple-400/40',
+  compound: 'from-emerald-600/90 to-teal-700/90 border-emerald-300/60',
 };
 
 const ALL_TRACK_TYPES: { type: TrackType; label: string }[] = [
@@ -143,20 +149,35 @@ const TimelinePlayheadNeedle: React.FC<{
 
 const TimelineBeatMarkersOverlay: React.FC<{
   markers: BeatMarker[];
+  selectedBeatIds: string[];
   pxPerSec: number;
   visStartSec: number;
   visEndSec: number;
   markerColor: string;
   markerSize: number;
   onSeek: (time: number) => void;
+  onToggleSelectBeat: (markerId: string, multi: boolean) => void;
   onMarkerPointerDown: (e: React.PointerEvent, marker: BeatMarker) => void;
   onDeleteMarker: (markerId: string) => void;
 }> = React.memo(
-  ({ markers, pxPerSec, visStartSec, visEndSec, markerColor, markerSize, onSeek, onMarkerPointerDown, onDeleteMarker }) => {
+  ({
+    markers,
+    selectedBeatIds,
+    pxPerSec,
+    visStartSec,
+    visEndSec,
+    markerColor,
+    markerSize,
+    onSeek,
+    onToggleSelectBeat,
+    onMarkerPointerDown,
+    onDeleteMarker,
+  }) => {
     const visible = useMemo(
       () => markers.filter((m) => m.time >= visStartSec - 0.5 && m.time <= visEndSec + 0.5),
       [markers, visStartSec, visEndSec]
     );
+    const selectedSet = useMemo(() => new Set(selectedBeatIds), [selectedBeatIds]);
     if (visible.length === 0) return null;
 
     const diamondPx = clamp(markerSize, 6, 14);
@@ -164,7 +185,8 @@ const TimelineBeatMarkersOverlay: React.FC<{
       <>
         {visible.map((m) => {
           const x = m.time * pxPerSec;
-          const color = m.color || markerColor || '#f43f5e';
+          const isSel = selectedSet.has(m.id);
+          const color = isSel ? '#38bdf8' : (m.color || markerColor || '#f43f5e');
           return (
             <React.Fragment key={m.id}>
               {/* Vertical beat guide across all tracks */}
@@ -172,8 +194,8 @@ const TimelineBeatMarkersOverlay: React.FC<{
                 style={{
                   transform: `translate3d(${x.toFixed(1)}px, 28px, 0)`,
                   backgroundColor: color,
-                  opacity: m.isStrong ? 0.34 : 0.16,
-                  width: m.isStrong ? 1.5 : 1,
+                  opacity: isSel ? 0.55 : m.isStrong ? 0.34 : 0.16,
+                  width: isSel ? 2 : m.isStrong ? 1.5 : 1,
                 }}
                 className="absolute top-0 bottom-0 left-0 pointer-events-none z-[12]"
               />
@@ -182,11 +204,14 @@ const TimelineBeatMarkersOverlay: React.FC<{
                 type="button"
                 onPointerDown={(e) => {
                   e.stopPropagation();
-                  if (e.shiftKey) {
+                  if (e.altKey) {
                     onDeleteMarker(m.id);
                     return;
                   }
-                  onMarkerPointerDown(e, m);
+                  onToggleSelectBeat(m.id, e.shiftKey || e.ctrlKey || e.metaKey);
+                  if (!m.locked) {
+                    onMarkerPointerDown(e, m);
+                  }
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -196,7 +221,7 @@ const TimelineBeatMarkersOverlay: React.FC<{
                   e.stopPropagation();
                   onDeleteMarker(m.id);
                 }}
-                title={`${m.isStrong ? 'Strong Beat' : 'Beat'} @ ${m.time.toFixed(2)}s (Drag to align · Shift+Click or Double-Click to delete)`}
+                title={`${m.locked ? 'Locked ' : ''}${m.isStrong ? 'Strong Beat' : 'Beat'} @ ${m.time.toFixed(2)}s (Drag to align · Shift+Click multi · Alt/Double-Click delete)`}
                 style={{
                   left: x - diamondPx / 2,
                   top: m.isStrong ? 13 : 15,
@@ -204,8 +229,12 @@ const TimelineBeatMarkersOverlay: React.FC<{
                   height: diamondPx,
                   backgroundColor: color,
                 }}
-                className={`absolute z-20 rotate-45 cursor-ew-resize border transition-transform hover:scale-125 ${
-                  m.isStrong ? 'border-white shadow-[0_0_6px_rgba(244,63,94,0.85)]' : 'border-black/70 opacity-90'
+                className={`absolute z-20 rotate-45 ${m.locked ? 'cursor-not-allowed' : 'cursor-ew-resize'} border transition-transform hover:scale-125 ${
+                  isSel
+                    ? 'border-white ring-2 ring-sky-400 scale-125'
+                    : m.isStrong
+                      ? 'border-white shadow-[0_0_6px_rgba(244,63,94,0.85)]'
+                      : 'border-black/70 opacity-90'
                 }`}
               />
             </React.Fragment>
@@ -225,6 +254,8 @@ interface TimelineClipCardProps {
   showWaveforms: boolean;
   selectedKeyframeIds: string[];
   onDragStart: (e: React.PointerEvent, clip: Clip, mode: 'move' | 'trim-left' | 'trim-right') => void;
+  onDoubleClick?: (e: React.MouseEvent, clip: Clip) => void;
+  onContextMenu?: (e: React.MouseEvent, clip: Clip) => void;
   onKeyframeDragStart: (e: React.PointerEvent, clip: Clip, propKey: string, kf: Keyframe) => void;
   onOpenInspectorTab: (clipId: string, tab: 'effects' | 'layer') => void;
 }
@@ -239,6 +270,8 @@ const TimelineClipCard: React.FC<TimelineClipCardProps> = React.memo(
     showWaveforms,
     selectedKeyframeIds,
     onDragStart,
+    onDoubleClick,
+    onContextMenu,
     onKeyframeDragStart,
     onOpenInspectorTab,
   }) => {
@@ -253,6 +286,8 @@ const TimelineClipCard: React.FC<TimelineClipCardProps> = React.memo(
       <div
         data-tutorial-target={isTutorialTarget ? 'timeline-clip-item' : undefined}
         onPointerDown={(e) => onDragStart(e, clip, 'move')}
+        onDoubleClick={(e) => onDoubleClick?.(e, clip)}
+        onContextMenu={(e) => onContextMenu?.(e, clip)}
         style={{ left: leftPx, width: widthPx }}
         className={`absolute top-1 bottom-1 rounded-lg bg-gradient-to-r ${
           TRACK_COLORS[clip.kind] || TRACK_COLORS.video
@@ -295,6 +330,11 @@ const TimelineClipCard: React.FC<TimelineClipCardProps> = React.memo(
             {clip.name}
           </span>
           <div className="flex items-center gap-0.5 shrink-0">
+            {clip.kind === 'compound' && (
+              <span className="text-[9px] font-mono-num bg-emerald-950/80 border border-emerald-300/40 px-1 rounded">
+                {clip.compoundData?.clips.length || 0} CLIPS
+              </span>
+            )}
             {clip.effects.length > 0 && (
               <button
                 type="button"
@@ -340,6 +380,12 @@ const TimelineClipCard: React.FC<TimelineClipCardProps> = React.memo(
           </div>
         </div>
 
+        {clip.kind === 'compound' && (
+          <div className="text-[9px] text-emerald-100/85 truncate px-1.5">
+            Compound · Double-click to open nested timeline
+          </div>
+        )}
+
         {clip.effectTarget?.scope && (clip.kind === 'effect-layer' || clip.kind === 'filter-layer') && (
           <div className="text-[9px] text-white/80 truncate px-1.5">
             Target: {clip.effectTarget.scope.replace('selected-', '')}
@@ -381,7 +427,14 @@ const TimelineClipCard: React.FC<TimelineClipCardProps> = React.memo(
 
 export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const {
-    project,
+    activeProject: project,
+    compoundStack,
+    createCompoundClip,
+    openCompoundClip,
+    exitCompoundClip,
+    renameCompoundClip,
+    duplicateCompoundClip,
+    uncompoundClip,
     currentTime,
     setCurrentTime,
     subscribePlayhead,
@@ -435,11 +488,18 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
     pushUndoSnapshot,
     openEditorRightTab,
     openEditorLeftTab,
+    selectedBeatIds,
+    toggleSelectBeat,
+    duplicateSelectedBeats,
+    deleteSelectedBeats,
+    toggleLockSelectedBeats,
     addBeatMarkerAtPlayhead,
     updateBeatMarker,
     deleteBeatMarker,
     toggleBeatSnapping,
     autoCutClipAtBeats,
+    snapEffectsToBeats,
+    setLoopRegion,
     settings,
   } = useVexora();
 
@@ -449,6 +509,9 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
   const [trackNameDraft, setTrackNameDraft] = useState('');
   const [snapGuideSec, setSnapGuideSec] = useState<number | null>(null);
   const [dropTargetTrackId, setDropTargetTrackId] = useState<string | null>(null);
+  const [clipContextMenu, setClipContextMenu] = useState<{ x: number; y: number; clip: Clip } | null>(null);
+  const [renamingCompoundId, setRenamingCompoundId] = useState<string | null>(null);
+  const [compoundRenameDraft, setCompoundRenameDraft] = useState('');
   const [viewportMetrics, setViewportMetrics] = useState<{ scrollLeft: number; width: number }>({
     scrollLeft: 0,
     width: 1400,
@@ -463,6 +526,18 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
   projectRef.current = project;
 
   const totalDuration = useMemo(() => (project ? Math.max(15, getProjectDuration(project) + 6) : 20), [project]);
+  const musicalGridLines = useMemo(() => {
+    if (!project || project.beatSettings?.showBeatGrid === false) return [];
+    return getMusicalBeatGridLines(totalDuration, project.beatSettings);
+  }, [project, totalDuration]);
+
+  useEffect(() => {
+    if (!clipContextMenu) return;
+    const dismiss = () => setClipContextMenu(null);
+    window.addEventListener('pointerdown', dismiss);
+    return () => window.removeEventListener('pointerdown', dismiss);
+  }, [clipContextMenu]);
+
   const selectedClip = useMemo(
     () => project?.clips.find((c) => c.id === selectedClipId) || null,
     [project, selectedClipId]
@@ -918,6 +993,7 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
   const startBeatMarkerDrag = useCallback(
     (e: React.PointerEvent, marker: BeatMarker) => {
       e.stopPropagation();
+      if (marker.locked) return;
       const prj = projectRef.current;
       if (!prj) return;
       const beforeSnapshot = prj;
@@ -1023,11 +1099,70 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
     ticks.push(s);
   }
 
+  const handleClipDoubleClick = useCallback(
+    (e: React.MouseEvent, clip: Clip) => {
+      e.stopPropagation();
+      if (clip.kind === 'compound') {
+        openCompoundClip(clip.id);
+      }
+    },
+    [openCompoundClip]
+  );
+
+  const handleClipContextMenu = useCallback(
+    (e: React.MouseEvent, clip: Clip) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!selectedClipIds.includes(clip.id)) {
+        toggleSelectClip(clip.id, false);
+      }
+      setClipContextMenu({ x: e.clientX, y: e.clientY, clip });
+    },
+    [selectedClipIds, toggleSelectClip]
+  );
+
+  const loopStartSec = Math.max(0, project.loopStart ?? 0);
+  const loopEndSec = project.loopEnd ?? 0;
+  const loopActive = Boolean(project.loopEnabled && loopEndSec > loopStartSec + 0.05);
+
   return (
     <div
       data-tutorial-target="timeline-panel"
-      className="flex flex-col h-full bg-[var(--vx-timeline-bg)] text-[var(--vx-text)] select-none"
+      className="flex flex-col h-full bg-[var(--vx-timeline-bg)] text-[var(--vx-text)] select-none relative"
     >
+      {/* Compound Clip Nested Navigation Breadcrumb */}
+      {compoundStack.length > 0 && (
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-emerald-500/40 bg-emerald-950/35 text-xs">
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            <button
+              onClick={() => exitCompoundClip(0)}
+              className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>BACK TO MAIN TIMELINE</span>
+            </button>
+            {compoundStack.map((entry, idx) => (
+              <React.Fragment key={entry.clipId}>
+                <span className="text-emerald-400/70">/</span>
+                <button
+                  onClick={() => exitCompoundClip(idx + 1)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap ${
+                    idx === compoundStack.length - 1
+                      ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                      : 'text-emerald-300 hover:underline'
+                  }`}
+                >
+                  {entry.name}
+                </button>
+              </React.Fragment>
+            ))}
+          </div>
+          <span className="text-[10px] text-emerald-300 font-semibold whitespace-nowrap hidden sm:inline">
+            Editing Nested Compound Timeline
+          </span>
+        </div>
+      )}
+
       {/* Timeline Action Bar */}
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--vx-border)] bg-[var(--vx-surface)] overflow-x-auto">
         <div className="flex items-center gap-1 shrink-0">
@@ -1206,6 +1341,38 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
               {selectedClipIds.length} selected
             </span>
           )}
+          {!compact && (
+            <button
+              data-tutorial-target="timeline-compound-btn"
+              onClick={() => createCompoundClip()}
+              disabled={selectedClipIds.length < 2}
+              title="Group 2+ selected clips into a reusable nested Compound Clip"
+              className="min-h-[32px] px-2 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 disabled:opacity-35 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <FolderTree className="w-3.5 h-3.5" />
+              <span>Compound</span>
+            </button>
+          )}
+          {!compact && (
+            <button
+              onClick={() =>
+                setLoopRegion({
+                  loopEnabled: !project.loopEnabled,
+                  loopStart: project.loopStart ?? 0,
+                  loopEnd: (project.loopEnd ?? 0) > (project.loopStart ?? 0) + 0.1 ? project.loopEnd : Math.max(4, currentTime + 2),
+                })
+              }
+              title="Toggle Playback Loop Section (In / Out)"
+              className={`min-h-[32px] px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+                project.loopEnabled
+                  ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-500/45'
+                  : 'bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)]'
+              }`}
+            >
+              <Repeat className="w-3.5 h-3.5" />
+              <span>Loop</span>
+            </button>
+          )}
           <button
             onClick={() => setSnapping(!snapping)}
             title="Toggle Magnetic Snapping & Alignment Guides"
@@ -1238,6 +1405,15 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
             <Activity className="w-3.5 h-3.5" />
             <span className="hidden lg:inline">Beat Snap</span>
           </button>
+
+          {!compact && selectedBeatIds.length > 0 && (
+            <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-sky-500/15 border border-sky-400/40 text-[10px]">
+              <span className="font-bold text-sky-300 whitespace-nowrap">{selectedBeatIds.length} beats</span>
+              <button onClick={duplicateSelectedBeats} title="Duplicate Selected Beats" className="px-1 rounded hover:bg-sky-600 hover:text-white">Dup</button>
+              <button onClick={toggleLockSelectedBeats} title="Lock/Unlock Selected Beats" className="px-1 rounded hover:bg-amber-600 hover:text-white">Lock</button>
+              <button onClick={deleteSelectedBeats} title="Delete Selected Beats" className="px-1 rounded text-rose-300 hover:bg-rose-600 hover:text-white">Del</button>
+            </div>
+          )}
 
           {!compact && (project.beatMarkers?.length || 0) > 0 && selectedClipId && (
             <button
@@ -1462,6 +1638,16 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
             onPointerDown={handleRulerPointerDown}
             className="h-7 sticky top-0 z-10 border-b border-[var(--vx-border)] bg-[var(--vx-surface-2)] cursor-ew-resize relative"
           >
+            {loopActive && (
+              <div
+                style={{
+                  left: loopStartSec * pxPerSec,
+                  width: Math.max(8, (loopEndSec - loopStartSec) * pxPerSec),
+                }}
+                className="absolute top-0 bottom-0 bg-emerald-500/20 border-x-2 border-emerald-400 pointer-events-none"
+                title={`Loop Region: ${loopStartSec.toFixed(1)}s - ${loopEndSec.toFixed(1)}s`}
+              />
+            )}
             {ticks.map((sec) => (
               <div
                 key={sec}
@@ -1471,6 +1657,17 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
                 {formatTimecode(sec, fps).slice(3, 8)}
               </div>
             ))}
+            {musicalGridLines
+              .filter((g) => g.isBarStart && g.time >= visStartSec && g.time <= visEndSec)
+              .map((g) => (
+                <span
+                  key={`bar-${g.bar}`}
+                  style={{ left: g.time * pxPerSec + 2 }}
+                  className="absolute bottom-0 text-[8px] font-mono-num font-bold text-rose-300/75 pointer-events-none"
+                >
+                  B{g.bar}
+                </span>
+              ))}
           </div>
 
           {/* Tracks & Virtualized Clips */}
@@ -1533,6 +1730,8 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
                       showWaveforms={settings.audio.showWaveforms}
                       selectedKeyframeIds={selectedKeyframeIds}
                       onDragStart={startClipDrag}
+                      onDoubleClick={handleClipDoubleClick}
+                      onContextMenu={handleClipContextMenu}
                       onKeyframeDragStart={startKeyframeDrag}
                       onOpenInspectorTab={handleOpenInspectorTab}
                     />
@@ -1541,6 +1740,31 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
               </div>
             );
           })}
+
+          {/* Musical Bars & Measures Beat Grid */}
+          {musicalGridLines
+            .filter((g) => g.time >= visStartSec && g.time <= visEndSec)
+            .map((g, idx) => (
+              <div
+                key={`grid-${idx}`}
+                style={{ transform: `translate3d(${(g.time * pxPerSec).toFixed(1)}px, 28px, 0)` }}
+                className={`absolute top-0 bottom-0 left-0 w-px pointer-events-none z-[4] ${
+                  g.isBarStart ? 'bg-rose-400/20' : 'bg-white/[0.04]'
+                }`}
+              />
+            ))}
+
+          {/* Loop In/Out Shaded Track Band */}
+          {loopActive && (
+            <div
+              style={{
+                left: loopStartSec * pxPerSec,
+                width: Math.max(8, (loopEndSec - loopStartSec) * pxPerSec),
+                top: 28,
+              }}
+              className="absolute bottom-0 bg-emerald-500/[0.06] border-x border-emerald-400/35 pointer-events-none z-[5]"
+            />
+          )}
 
           {/* Magnetic Alignment Snap Guide */}
           {snapGuideSec !== null && (
@@ -1553,15 +1777,23 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
           {/* Viewport-Culled Interactive Beat Markers & Guides */}
           <TimelineBeatMarkersOverlay
             markers={project.beatMarkers || []}
+            selectedBeatIds={selectedBeatIds}
             pxPerSec={pxPerSec}
             visStartSec={visStartSec}
             visEndSec={visEndSec}
             markerColor={project.beatSettings?.markerColor || '#f43f5e'}
-            markerSize={project.beatSettings?.markerSize || 8}
+            markerSize={
+              project.beatSettings?.markerSize === 'lg'
+                ? 12
+                : project.beatSettings?.markerSize === 'sm'
+                  ? 6
+                  : 8
+            }
             onSeek={(t) => {
               setIsPlaying(false);
               setCurrentTime(t);
             }}
+            onToggleSelectBeat={toggleSelectBeat}
             onMarkerPointerDown={startBeatMarkerDrag}
             onDeleteMarker={deleteBeatMarker}
           />
@@ -1795,6 +2027,154 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
 
       {/* Collapsible Graph Editor */}
       {showGraph && selectedClip && <GraphEditor clip={selectedClip} />}
+
+      {/* Clip Context Menu (Right-click for Compound Clip, Split, Snap FX, Uncompound) */}
+      {clipContextMenu && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            left: Math.min(clipContextMenu.x, typeof window !== 'undefined' ? window.innerWidth - 220 : clipContextMenu.x),
+            top: Math.min(clipContextMenu.y, typeof window !== 'undefined' ? window.innerHeight - 260 : clipContextMenu.y),
+          }}
+          className="fixed z-[160] w-52 rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface)] shadow-2xl p-1.5 text-xs space-y-0.5"
+        >
+          {selectedClipIds.length >= 2 && (
+            <button
+              onClick={() => {
+                createCompoundClip();
+                setClipContextMenu(null);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg hover:bg-emerald-600 hover:text-white text-left font-bold text-emerald-300 flex items-center gap-2"
+            >
+              <FolderTree className="w-3.5 h-3.5" />
+              <span>CREATE COMPOUND CLIP ({selectedClipIds.length})</span>
+            </button>
+          )}
+          {clipContextMenu.clip.kind === 'compound' && (
+            <>
+              <button
+                onClick={() => {
+                  openCompoundClip(clipContextMenu.clip.id);
+                  setClipContextMenu(null);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-emerald-600 hover:text-white text-left font-bold text-emerald-300 flex items-center gap-2"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Open Compound Clip</span>
+              </button>
+              <button
+                onClick={() => {
+                  setRenamingCompoundId(clipContextMenu.clip.id);
+                  setCompoundRenameDraft(clipContextMenu.clip.name);
+                  setClipContextMenu(null);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[var(--vx-surface-2)] text-left flex items-center gap-2"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>Rename Compound Clip</span>
+              </button>
+              <button
+                onClick={() => {
+                  duplicateCompoundClip(clipContextMenu.clip.id);
+                  setClipContextMenu(null);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[var(--vx-surface-2)] text-left flex items-center gap-2"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Duplicate Compound Clip</span>
+              </button>
+              <button
+                onClick={() => {
+                  uncompoundClip(clipContextMenu.clip.id);
+                  setClipContextMenu(null);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-amber-600/30 text-amber-300 text-left flex items-center gap-2"
+              >
+                <FolderTree className="w-3.5 h-3.5" />
+                <span>Uncompound Clip</span>
+              </button>
+              <div className="my-1 border-t border-[var(--vx-border)]" />
+            </>
+          )}
+          <button
+            onClick={() => {
+              splitClipAtPlayhead(clipContextMenu.clip.id);
+              setClipContextMenu(null);
+            }}
+            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[var(--vx-surface-2)] text-left flex items-center gap-2"
+          >
+            <Scissors className="w-3.5 h-3.5" />
+            <span>Split at Playhead</span>
+          </button>
+          <button
+            onClick={() => {
+              duplicateClipById(clipContextMenu.clip.id);
+              setClipContextMenu(null);
+            }}
+            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[var(--vx-surface-2)] text-left flex items-center gap-2"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>Duplicate Clip</span>
+          </button>
+          <button
+            onClick={() => {
+              snapEffectsToBeats(clipContextMenu.clip.id);
+              setClipContextMenu(null);
+            }}
+            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[var(--vx-surface-2)] text-left flex items-center gap-2"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Snap FX to Beats</span>
+          </button>
+          <button
+            onClick={() => {
+              deleteClipById(clipContextMenu.clip.id, false);
+              setClipContextMenu(null);
+            }}
+            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-rose-600 hover:text-white text-rose-400 text-left flex items-center gap-2"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete Clip</span>
+          </button>
+        </div>
+      )}
+
+      {/* Inline Compound Clip Rename Modal */}
+      {renamingCompoundId && (
+        <div className="fixed inset-0 z-[170] bg-black/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (compoundRenameDraft.trim()) {
+                renameCompoundClip(renamingCompoundId, compoundRenameDraft.trim());
+              }
+              setRenamingCompoundId(null);
+            }}
+            className="w-full max-w-xs rounded-2xl border border-[var(--vx-border)] bg-[var(--vx-surface)] p-4 space-y-3 shadow-2xl"
+          >
+            <div className="text-sm font-bold">Rename Compound Clip</div>
+            <input
+              type="text"
+              value={compoundRenameDraft}
+              onChange={(e) => setCompoundRenameDraft(e.target.value)}
+              autoFocus
+              className="w-full px-3 py-2 rounded-lg border border-emerald-500 bg-[var(--vx-surface-2)] text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenamingCompoundId(null)}
+                className="px-3 py-1.5 rounded-lg border border-[var(--vx-border)] text-xs"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">
+                Rename
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

@@ -28,10 +28,11 @@ import { clamp, formatTimecode } from '../utils/math';
 export const PreviewPlayer: React.FC<{
   compact?: boolean;
   trackingPickMode?: boolean;
+  pickPromptLabel?: string;
   onPickTrackingPoint?: (nx: number, ny: number) => void;
-}> = ({ compact = false, trackingPickMode = false, onPickTrackingPoint }) => {
+}> = ({ compact = false, trackingPickMode = false, pickPromptLabel, onPickTrackingPoint }) => {
   const {
-    project,
+    activeProject: project,
     settings,
     updateSettings,
     currentTime,
@@ -173,6 +174,9 @@ export const PreviewPlayer: React.FC<{
         splitRatio,
         transparentBackground: showCheckerboard,
       });
+      if (!cancelled) {
+        window.dispatchEvent(new CustomEvent('vexora-frame-rendered'));
+      }
     })();
     return () => {
       cancelled = true;
@@ -215,13 +219,31 @@ export const PreviewPlayer: React.FC<{
     let ended = false;
     let renderingFrame = false;
 
+    let lastScopeNotify = 0;
+
     const tick = async (now: number) => {
       const liveProj = projectLatestRef.current || project;
       const dt = Math.min(0.1, (now - lastPerf) / 1000) * playbackRate;
       lastPerf = now;
       localClock += dt;
 
-      if (localClock >= totalDuration) {
+      const loopStart = Math.max(0, liveProj.loopStart ?? 0);
+      const loopEnd = liveProj.loopEnd ?? 0;
+      const loopActive = Boolean(liveProj.loopEnabled && loopEnd > loopStart + 0.05);
+
+      if (loopActive && localClock >= loopEnd) {
+        localClock = clamp(loopStart, 0, totalDuration);
+        audioPlayerRef.current?.start(liveProj.clips, liveProj.tracks, localClock);
+        for (const clip of liveProj.clips) {
+          if ((clip.kind !== 'video' && clip.kind !== 'overlay') || !clip.mediaId) continue;
+          const vid = getVideoElement(clip.mediaId);
+          if (!vid) continue;
+          if (localClock >= clip.startTime && localClock <= clip.startTime + clip.duration) {
+            const expectedSrc = clip.sourceStart + (localClock - clip.startTime) * (clip.speed || 1);
+            vid.currentTime = clamp(expectedSrc, 0, Math.max(0.01, vid.duration - 0.05));
+          }
+        }
+      } else if (!loopActive && localClock >= totalDuration) {
         ended = true;
         setCurrentTime(0);
         setIsPlaying(false);
@@ -263,6 +285,11 @@ export const PreviewPlayer: React.FC<{
           transparentBackground: showCheckerboard,
         }).finally(() => {
           renderingFrame = false;
+          const tNow = performance.now();
+          if (tNow - lastScopeNotify > 120) {
+            lastScopeNotify = tNow;
+            window.dispatchEvent(new CustomEvent('vexora-frame-rendered'));
+          }
         });
       }
 
@@ -640,6 +667,7 @@ export const PreviewPlayer: React.FC<{
         >
           <canvas
             ref={canvasRef}
+            data-vexora-preview-canvas="true"
             width={renderDims.w}
             height={renderDims.h}
             onPointerDown={handleCanvasPointerDown}
@@ -686,8 +714,8 @@ export const PreviewPlayer: React.FC<{
           )}
 
           {trackingPickMode && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-sky-600/90 text-white text-xs font-semibold">
-              Click on subject in preview to set tracking point
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-sky-600/90 text-white text-xs font-semibold shadow-lg">
+              {pickPromptLabel || 'Click on subject in preview to set tracking point'}
             </div>
           )}
         </div>

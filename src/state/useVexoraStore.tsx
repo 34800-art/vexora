@@ -5,24 +5,41 @@ import { getFilterDefinition } from '../data/filtersCatalog';
 import { BUILTIN_PRESETS } from '../data/presetsAndTemplates';
 import { createEffectDefaultParams, getEffectDefinition } from '../effects/effectRegistry';
 import { ensureMediaLoaded, importMediaFile, releaseMediaFromMemory } from '../engine/mediaLoader';
-import { analyzeProjectAudioForBeats, findNearestBeatTime } from '../engine/beatEngine';
+import {
+  analyzeProjectAudioForBeats,
+  buildBeatSyncConfigForPreset,
+  findNearestBeatTime,
+  generateBeatPatternMarkers,
+} from '../engine/beatEngine';
 import { auth, signInWithGoogleForCommunity } from '../firebase';
 import {
   clearAutosaveSnapshot,
   deleteCustomPresetFromDb,
+  deleteImportedAssetFromDb,
+  deleteImportedPackFromDb,
   deleteProjectFromDb,
   listCustomPresetsFromDb,
+  listImportedAssetsFromDb,
+  listImportedPacksFromDb,
   listProjectsFromDb,
   loadAutosaveSnapshot,
   loadSettingsFromDb,
   loadSettingsSync,
   parseProjectFile,
+  renameImportedPackInDb,
   saveAutosaveSnapshot,
   saveCustomPresetToDb,
   saveProjectToDb,
   saveSettingsToDb,
   serializeProjectFile,
 } from '../storage/indexedDb';
+import {
+  createMediaAssetFromImported,
+  importLoosePackFiles,
+  importZipArchive,
+  loadAllImportedFonts,
+  PackImportOutcome,
+} from '../storage/packImporter';
 import {
   FREE_PREMIUM_STATUS,
   PremiumConfig,
@@ -35,6 +52,7 @@ import {
 } from '../storage/premiumService';
 import { getTransitionDefinition } from '../transitions/transitionRegistry';
 import {
+  BeatAnimationPresetId,
   BeatDetectionSettings,
   BeatMarker,
   BeatSyncConfig,
@@ -42,11 +60,15 @@ import {
   BlendPreset,
   Clip,
   ClipKind,
+  CompoundClipData,
   DeviceFormFactor,
   EffectInstance,
   EffectPreset,
   EffectTargetConfig,
   FilterInstance,
+  ImportFolderId,
+  ImportedAssetItem,
+  ImportedPackRecord,
   Keyframe,
   MaskShapeType,
   MediaAsset,
@@ -87,12 +109,17 @@ interface VexoraContextValue {
 
   recentProjects: Project[];
   project: Project | null;
+  activeProject: Project | null;
+  compoundStack: { clipId: string; name: string }[];
   recoveryProject: Project | null;
   dismissRecovery: () => void;
   restoreRecovery: () => void;
 
   customPresets: EffectPreset[];
   allPresets: EffectPreset[];
+  importedPacks: ImportedPackRecord[];
+  importedAssets: ImportedAssetItem[];
+  importedFonts: ImportedAssetItem[];
 
   selectedClipId: string | null;
   setSelectedClipId: (id: string | null) => void;
@@ -191,9 +218,36 @@ interface VexoraContextValue {
   freezeFrameAtPlayhead: (clipId?: string) => void;
   removeTimelineGaps: () => void;
 
+  // Compound Clips
+  createCompoundClip: (clipIds?: string[]) => void;
+  openCompoundClip: (clipId: string) => void;
+  exitCompoundClip: (depthIndex?: number) => void;
+  renameCompoundClip: (clipId: string, name: string) => void;
+  duplicateCompoundClip: (clipId: string) => void;
+  uncompoundClip: (clipId: string) => void;
+
+  // Pack & Assets Importer
+  importPackZipFile: (file: File, mode?: 'zip' | 'after-effects-pack') => Promise<PackImportOutcome>;
+  importPackFiles: (
+    files: FileList | File[],
+    forcedFolder?: ImportFolderId,
+    sourceType?: ImportedPackRecord['sourceType'],
+    packName?: string
+  ) => Promise<PackImportOutcome>;
+  renameImportedPack: (packId: string, name: string) => Promise<void>;
+  deleteImportedPack: (packId: string) => Promise<void>;
+  deleteImportedAsset: (assetId: string) => Promise<void>;
+  applyImportedAssetToTimeline: (item: ImportedAssetItem, asOverlay?: boolean) => Promise<void>;
+  applyImportedShakeOrPresetToClip: (clipId: string | null, item: ImportedAssetItem) => void;
+
   // Effects, Filters & Presets
-  addEffectToClip: (clipId: string, effectId: string) => void;
-  addEffectLayer: (effectId: string, target?: EffectTargetConfig, duration?: number) => void;
+  addEffectToClip: (clipId: string, effectId: string, customParams?: Record<string, number | boolean | string>) => void;
+  addEffectLayer: (
+    effectId: string,
+    target?: EffectTargetConfig,
+    duration?: number,
+    customParams?: Record<string, number | boolean | string>
+  ) => void;
   updateEffectParam: (clipId: string, effectInstanceId: string, key: string, val: number | boolean | string) => void;
   toggleEffectEnabled: (clipId: string, effectInstanceId: string) => void;
   reorderEffect: (clipId: string, effectInstanceId: string, dir: -1 | 1) => void;
@@ -256,6 +310,13 @@ interface VexoraContextValue {
   copiedPropertySource: string | null;
 
   // Free Beat Detection & Beat Sync Engine
+  selectedBeatIds: string[];
+  setSelectedBeatIds: React.Dispatch<React.SetStateAction<string[]>>;
+  toggleSelectBeat: (markerId: string, multi: boolean) => void;
+  duplicateSelectedBeats: () => void;
+  deleteSelectedBeats: () => void;
+  toggleLockSelectedBeats: () => void;
+  generatePatternBeats: () => void;
   addBeatMarkerAtPlayhead: (atTime?: number, isStrong?: boolean) => void;
   updateBeatMarker: (markerId: string, patch: Partial<BeatMarker>, recordHistory?: boolean) => void;
   deleteBeatMarker: (markerId: string) => void;
@@ -266,7 +327,10 @@ interface VexoraContextValue {
   autoCutClipAtBeats: (clipId?: string, strongOnly?: boolean) => void;
   snapSelectedKeyframesToBeats: (clipId?: string, strongOnly?: boolean) => void;
   snapClipTransitionsToBeats: (clipId?: string) => void;
+  snapEffectsToBeats: (clipId?: string) => void;
+  applyBeatPresetToClip: (clipId: string, presetId: BeatAnimationPresetId) => void;
   applyBeatPulseToClip: (clipId: string, patch: Partial<BeatSyncConfig>) => void;
+  setLoopRegion: (patch: { loopEnabled?: boolean; loopStart?: number; loopEnd?: number }) => void;
 
   // VEXORA Premium Pass
   authUser: User | null;
@@ -301,6 +365,93 @@ const ACCENT_MAP: Record<VexoraSettings['general']['accentColor'], { a: string; 
   'cyan-indigo': { a: '#06b6d4', b: '#6366f1' },
 };
 
+interface ScopeSlice {
+  tracks: Track[];
+  clips: Clip[];
+  name: string;
+}
+
+function resolveActiveScope(root: Project, stack: { clipId: string; name: string }[]): ScopeSlice {
+  let tracks = root.tracks;
+  let clips = root.clips;
+  let name = root.settings.name;
+  for (const entry of stack) {
+    const found = clips.find((c) => c.id === entry.clipId && c.kind === 'compound');
+    if (!found || !found.compoundData) break;
+    tracks = found.compoundData.tracks;
+    clips = found.compoundData.clips;
+    name = found.name;
+  }
+  return { tracks, clips, name };
+}
+
+function updateScopeAtStack(
+  root: Project,
+  stack: { clipId: string; name: string }[],
+  updater: (tracks: Track[], clips: Clip[]) => { tracks: Track[]; clips: Clip[] }
+): Project {
+  if (stack.length === 0) {
+    const next = updater(root.tracks, root.clips);
+    return { ...root, tracks: next.tracks, clips: next.clips };
+  }
+
+  const applyAtDepth = (
+    curTracks: Track[],
+    curClips: Clip[],
+    depth: number
+  ): { tracks: Track[]; clips: Clip[] } => {
+    if (depth >= stack.length) {
+      return updater(curTracks, curClips);
+    }
+    const targetId = stack[depth].clipId;
+    const nextClips = curClips.map((c) => {
+      if (c.id !== targetId || c.kind !== 'compound' || !c.compoundData) return c;
+      const updatedInner = applyAtDepth(c.compoundData.tracks, c.compoundData.clips, depth + 1);
+      return {
+        ...c,
+        compoundData: {
+          tracks: updatedInner.tracks,
+          clips: updatedInner.clips,
+        },
+      };
+    });
+    return { tracks: curTracks, clips: nextClips };
+  };
+
+  const res = applyAtDepth(root.tracks, root.clips, 0);
+  return { ...root, tracks: res.tracks, clips: res.clips };
+}
+
+function cloneClipWithNewIds(src: Clip, overrideStartTime?: number): Clip {
+  const cloned: Clip = structuredClone(src);
+  cloned.id = generateId('clp');
+  if (overrideStartTime !== undefined) {
+    cloned.startTime = overrideStartTime;
+  }
+  cloned.effects = (cloned.effects || []).map((e) => ({ ...e, id: generateId('ef') }));
+  cloned.filters = (cloned.filters || []).map((f) => ({ ...f, id: generateId('flt') }));
+  const nextKf: Record<string, Keyframe[]> = {};
+  for (const [k, list] of Object.entries(cloned.keyframes || {})) {
+    nextKf[k] = list.map((kf) => ({ ...kf, id: generateId('kf') }));
+  }
+  cloned.keyframes = nextKf;
+  if (cloned.kind === 'compound' && cloned.compoundData) {
+    const trackMap = new Map<string, string>();
+    const innerTracks = cloned.compoundData.tracks.map((t) => {
+      const nextId = generateId('trk');
+      trackMap.set(t.id, nextId);
+      return { ...t, id: nextId };
+    });
+    const innerClips = cloned.compoundData.clips.map((ic) => {
+      const nc = cloneClipWithNewIds(ic);
+      nc.trackId = trackMap.get(ic.trackId) || innerTracks[0]?.id || ic.trackId;
+      return nc;
+    });
+    cloned.compoundData = { tracks: innerTracks, clips: innerClips };
+  }
+  return cloned;
+}
+
 export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [screen, setScreenState] = useState<ActiveScreen>('home');
   const [previousScreen, setPreviousScreen] = useState<Exclude<ActiveScreen, 'settings'>>('home');
@@ -308,8 +459,12 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [settings, setSettings] = useState<VexoraSettings>(() => loadSettingsSync());
   const [recentProjects, setRecentProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
+  const [compoundStack, setCompoundStack] = useState<{ clipId: string; name: string }[]>([]);
   const [recoveryProject, setRecoveryProject] = useState<Project | null>(null);
   const [customPresets, setCustomPresets] = useState<EffectPreset[]>([]);
+  const [importedPacks, setImportedPacks] = useState<ImportedPackRecord[]>([]);
+  const [importedAssets, setImportedAssets] = useState<ImportedAssetItem[]>([]);
+  const [selectedBeatIds, setSelectedBeatIds] = useState<string[]>([]);
 
   const [selectedClipId, setSelectedClipIdState] = useState<string | null>(null);
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
@@ -387,9 +542,22 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   settingsRef.current = settings;
   const projectRef = useRef<Project | null>(null);
   projectRef.current = project;
+  const compoundStackRef = useRef<{ clipId: string; name: string }[]>(compoundStack);
+  compoundStackRef.current = compoundStack;
   const premiumStatusRef = useRef<PremiumStatus>(premiumStatus);
   premiumStatusRef.current = premiumStatus;
   const pendingSaleIdRef = useRef<string | null>(null);
+
+  const activeProject = useMemo<Project | null>(() => {
+    if (!project) return null;
+    if (compoundStack.length === 0) return project;
+    const slice = resolveActiveScope(project, compoundStack);
+    return {
+      ...project,
+      tracks: slice.tracks,
+      clips: slice.clips,
+    };
+  }, [project, compoundStack]);
 
   const setSelectedClipId = useCallback((id: string | null) => {
     setSelectedClipIdState(id);
@@ -505,17 +673,22 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   useEffect(() => {
     (async () => {
-      const [loadedSettings, loadedProjects, loadedPresets, recovery] = await Promise.all([
+      const [loadedSettings, loadedProjects, loadedPresets, recovery, packs, impAssets] = await Promise.all([
         loadSettingsFromDb(),
         listProjectsFromDb(),
         listCustomPresetsFromDb(),
         loadAutosaveSnapshot(),
+        listImportedPacksFromDb(),
+        listImportedAssetsFromDb(),
       ]);
       setSettings(loadedSettings);
       setSnapping(loadedSettings.editor.snapping);
       setTimelineZoom(loadedSettings.editor.defaultTimelineZoom);
       setRecentProjects(loadedProjects);
       setCustomPresets(loadedPresets);
+      setImportedPacks(packs);
+      setImportedAssets(impAssets);
+      loadAllImportedFonts().catch(() => {});
       if (recovery && recovery.clips.length > 0) {
         const savedMatch = loadedProjects.find((p) => p.id === recovery.id);
         if (!savedMatch || recovery.updatedAt > savedMatch.updatedAt) {
@@ -524,6 +697,21 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!project || compoundStack.length === 0) return;
+    let curClips = project.clips;
+    let validLen = 0;
+    for (const s of compoundStack) {
+      const found = curClips.find((c) => c.id === s.clipId && c.kind === 'compound' && c.compoundData);
+      if (!found || !found.compoundData) break;
+      validLen++;
+      curClips = found.compoundData.clips;
+    }
+    if (validLen !== compoundStack.length) {
+      setCompoundStack((prev) => prev.slice(0, validLen));
+    }
+  }, [project, compoundStack]);
 
   useEffect(() => {
     // Capture optional Gumroad redirect sale_id (never trusts query params to unlock without server API check)
@@ -727,6 +915,18 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
+  const commitScopeChange = useCallback(
+    (updater: (tracks: Track[], clips: Clip[]) => { tracks: Track[]; clips: Clip[] }, recordHistory = true) => {
+      commitProjectChange((p) => updateScopeAtStack(p, compoundStackRef.current, updater), recordHistory);
+    },
+    [commitProjectChange]
+  );
+
+  const getActiveScope = useCallback((): ScopeSlice | null => {
+    if (!projectRef.current) return null;
+    return resolveActiveScope(projectRef.current, compoundStackRef.current);
+  }, []);
+
   const pushUndoSnapshot = useCallback((snapshotBeforeDrag: Project) => {
     setUndoStack((u) => [...u.slice(-59), snapshotBeforeDrag]);
     setRedoStack([]);
@@ -783,6 +983,8 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     ];
     const prj: Project = { ...basePrj, tracks: builtTracks };
     const saved = await saveProjectToDb(prj);
+    setCompoundStack([]);
+    setSelectedBeatIds([]);
     setProject(saved);
     setRecentProjects(await listProjectsFromDb());
     setUndoStack([]);
@@ -798,6 +1000,8 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const openExistingProject = useCallback(async (prj: Project) => {
     setIsPlaying(false);
+    setCompoundStack([]);
+    setSelectedBeatIds([]);
     setCurrentTime(0);
     setSelectedClipId(prj.clips[0]?.id || null);
     setSelectedEffectId(null);
@@ -962,26 +1166,27 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     notify('Removed media item from bin.', 'info');
   }, [commitProjectChange, notify]);
 
-  const ensureTrackForType = (p: Project, type: TrackType): { track: Track; tracks: Track[] } => {
-    const found = p.tracks.find((t) => t.type === type);
-    if (found) return { track: found, tracks: p.tracks };
-    const count = p.tracks.filter((t) => t.type === type).length + 1;
+  const ensureTrackInList = (curTracks: Track[], type: TrackType): { track: Track; tracks: Track[] } => {
+    const found = curTracks.find((t) => t.type === type);
+    if (found) return { track: found, tracks: curTracks };
+    const count = curTracks.filter((t) => t.type === type).length + 1;
     const newTrack = createDefaultTrack(type, count);
-    const tracks = type === 'audio' ? [...p.tracks, newTrack] : [newTrack, ...p.tracks];
+    const tracks = type === 'audio' ? [...curTracks, newTrack] : [newTrack, ...curTracks];
     return { track: newTrack, tracks };
   };
 
   const addMediaToTimeline = useCallback((asset: MediaAsset, trackId?: string, atTime?: number) => {
-    if (!projectRef.current) return;
+    const scope = getActiveScope();
+    if (!projectRef.current || !scope) return;
     if (asset.kind === 'font') {
       notify(`Font "${asset.name}" is ready in the Text Editor font list.`, 'info');
       return;
     }
     if (asset.kind === 'lut' && asset.lutData) {
       if (selectedClipId) {
-        commitProjectChange((p) => ({
-          ...p,
-          clips: p.clips.map((c) => {
+        commitScopeChange((tracks, clips) => ({
+          tracks,
+          clips: clips.map((c) => {
             if (c.id !== selectedClipId) return c;
             const hasLutEff = c.effects.some((e) => e.effectId === 'lut-application');
             const def = getEffectDefinition('lut-application');
@@ -999,17 +1204,16 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
 
-    const prj = projectRef.current;
-    let targetTrack = trackId ? prj.tracks.find((t) => t.id === trackId) : undefined;
+    let targetTrack = trackId ? scope.tracks.find((t) => t.id === trackId) : undefined;
     const preferredTrackType: TrackType =
-      asset.kind === 'audio' ? 'audio' : asset.kind === 'image' ? 'image' : 'video';
+      asset.kind === 'audio' ? 'audio' : asset.isOverlay ? 'overlay' : asset.kind === 'image' ? 'image' : 'video';
 
     let createdTrack: Track | null = null;
     if (!targetTrack) {
       targetTrack =
-        prj.tracks.find((t) => t.type === preferredTrackType) ||
-        prj.tracks.find((t) => t.type === 'video') ||
-        prj.tracks[0];
+        scope.tracks.find((t) => t.type === preferredTrackType) ||
+        scope.tracks.find((t) => t.type === 'video') ||
+        scope.tracks[0];
     }
     if (!targetTrack) {
       createdTrack = createDefaultTrack(preferredTrackType, 1);
@@ -1017,7 +1221,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     const targetKind: ClipKind =
-      targetTrack.type === 'overlay'
+      targetTrack.type === 'overlay' || asset.isOverlay
         ? 'overlay'
         : asset.kind === 'audio'
           ? 'audio'
@@ -1025,7 +1229,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? 'image'
             : 'video';
 
-    const existingOnTrack = prj.clips.filter((c) => c.trackId === targetTrack!.id);
+    const existingOnTrack = scope.clips.filter((c) => c.trackId === targetTrack!.id);
     const defaultStart = existingOnTrack.length > 0
       ? Math.max(...existingOnTrack.map((c) => c.startTime + c.duration))
       : 0;
@@ -1042,19 +1246,21 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       sourceDuration: dur,
     });
     if (targetKind === 'overlay') {
-      clip.transform.scaleX = 0.65;
-      clip.transform.scaleY = 0.65;
+      clip.transform.scaleX = 0.72;
+      clip.transform.scaleY = 0.72;
+      if (asset.isOverlay) {
+        clip.blendMode = 'lighter';
+      }
     }
     clip.audio.volume = settingsRef.current.audio.defaultVolume ?? 1;
 
-    commitProjectChange((p) => ({
-      ...p,
-      tracks: createdTrack ? [createdTrack, ...p.tracks] : p.tracks,
-      clips: [...p.clips, clip],
+    commitScopeChange((tracks, clips) => ({
+      tracks: createdTrack ? [createdTrack, ...tracks] : tracks,
+      clips: [...clips, clip],
     }));
     setSelectedClipId(clip.id);
     ensureMediaLoaded(asset.id, asset.kind).catch(() => {});
-  }, [commitProjectChange, notify, selectedClipId, setSelectedClipId]);
+  }, [commitScopeChange, getActiveScope, notify, selectedClipId, setSelectedClipId]);
 
   const addProceduralClip = useCallback((
     kind: 'text' | 'shape' | 'adjustment' | 'generator' | 'overlay',
@@ -1067,8 +1273,8 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       kind === 'text' ? 'text' : kind === 'adjustment' ? 'adjustment' : kind === 'overlay' ? 'overlay' : 'video';
 
     const createdId = generateId('clp');
-    commitProjectChange((p) => {
-      const { track, tracks } = ensureTrackForType(p, trackType);
+    commitScopeChange((curTracks, curClips) => {
+      const { track, tracks } = ensureTrackInList(curTracks, trackType);
       const clip = createDefaultClip({
         id: createdId,
         trackId: track.id,
@@ -1098,16 +1304,16 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? { ...createDefaultShapeStyle(shapeType || 'rectangle'), ...(styleOverrides?.shapeStyle || {}) }
             : undefined,
       });
-      return { ...p, tracks, clips: [...p.clips, clip] };
+      return { tracks, clips: [...curClips, clip] };
     });
     setSelectedClipId(createdId);
-  }, [commitProjectChange, currentTime, setSelectedClipId]);
+  }, [commitScopeChange, currentTime, setSelectedClipId]);
 
   const add3DObjectClip = useCallback((modelType: 'cube' | 'prism' | 'orb-rig' | 'rings', label?: string) => {
     if (!projectRef.current) return;
     const id = generateId('clp');
-    commitProjectChange((p) => {
-      const { track, tracks } = ensureTrackForType(p, '3d');
+    commitScopeChange((curTracks, curClips) => {
+      const { track, tracks } = ensureTrackInList(curTracks, '3d');
       const clip = createDefaultClip({
         id,
         trackId: track.id,
@@ -1120,17 +1326,17 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       clip.transform3d.modelType = modelType;
       clip.transform3d.rotateX = 14;
       clip.transform3d.rotateY = -22;
-      return { ...p, tracks, clips: [...p.clips, clip] };
+      return { tracks, clips: [...curClips, clip] };
     });
     setSelectedClipId(id);
     notify(`Added 3D ${modelType} object to timeline.`, 'success');
-  }, [commitProjectChange, currentTime, notify, setSelectedClipId]);
+  }, [commitScopeChange, currentTime, notify, setSelectedClipId]);
 
   const addMaskLayerClip = useCallback((maskType: MaskShapeType, label?: string) => {
     if (!projectRef.current) return;
     const id = generateId('clp');
-    commitProjectChange((p) => {
-      const { track, tracks } = ensureTrackForType(p, 'mask');
+    commitScopeChange((curTracks, curClips) => {
+      const { track, tracks } = ensureTrackInList(curTracks, 'mask');
       const clip = createDefaultClip({
         id,
         trackId: track.id,
@@ -1140,11 +1346,11 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         duration: 4,
       });
       clip.mask.type = maskType === 'none' ? 'rectangle' : maskType;
-      return { ...p, tracks, clips: [...p.clips, clip] };
+      return { tracks, clips: [...curClips, clip] };
     });
     setSelectedClipId(id);
     notify('Added Mask layer to timeline.', 'success');
-  }, [commitProjectChange, currentTime, notify, setSelectedClipId]);
+  }, [commitScopeChange, currentTime, notify, setSelectedClipId]);
 
   const addTransitionTrackClip = useCallback((transitionId: string, atTime?: number) => {
     if (!projectRef.current) return;
@@ -1152,8 +1358,8 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!def) return;
     if (def.isPremium && !ensurePremiumAccess(`Transition: ${def.name}`)) return;
     const id = generateId('clp');
-    commitProjectChange((p) => {
-      const { track, tracks } = ensureTrackForType(p, 'transition');
+    commitScopeChange((curTracks, curClips) => {
+      const { track, tracks } = ensureTrackInList(curTracks, 'transition');
       const clip = createDefaultClip({
         id,
         trackId: track.id,
@@ -1171,27 +1377,27 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           endBehavior: 'cut',
         },
       });
-      return { ...p, tracks, clips: [...p.clips, clip] };
+      return { tracks, clips: [...curClips, clip] };
     });
     setSelectedClipId(id);
     notify(`Added "${def.name}" transition clip.`, 'success');
-  }, [commitProjectChange, currentTime, ensurePremiumAccess, notify, setSelectedClipId]);
+  }, [commitScopeChange, currentTime, ensurePremiumAccess, notify, setSelectedClipId]);
 
   const addTrack = useCallback((type: TrackType) => {
-    commitProjectChange((p) => {
-      const count = p.tracks.filter((t) => t.type === type).length + 1;
+    commitScopeChange((curTracks, curClips) => {
+      const count = curTracks.filter((t) => t.type === type).length + 1;
       const newTrack = createDefaultTrack(type, count);
-      const tracks = type === 'audio' ? [...p.tracks, newTrack] : [newTrack, ...p.tracks];
-      return { ...p, tracks };
+      const tracks = type === 'audio' ? [...curTracks, newTrack] : [newTrack, ...curTracks];
+      return { tracks, clips: curClips };
     });
-  }, [commitProjectChange]);
+  }, [commitScopeChange]);
 
   const updateTrack = useCallback((trackId: string, patch: Partial<Track>) => {
-    commitProjectChange((p) => ({
-      ...p,
-      tracks: p.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t)),
+    commitScopeChange((curTracks, curClips) => ({
+      tracks: curTracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t)),
+      clips: curClips,
     }));
-  }, [commitProjectChange]);
+  }, [commitScopeChange]);
 
   const renameTrack = useCallback((trackId: string, name: string) => {
     const clean = name.trim();
@@ -1200,42 +1406,41 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateTrack]);
 
   const reorderTrack = useCallback((trackId: string, dir: -1 | 1) => {
-    commitProjectChange((p) => {
-      const idx = p.tracks.findIndex((t) => t.id === trackId);
+    commitScopeChange((curTracks, curClips) => {
+      const idx = curTracks.findIndex((t) => t.id === trackId);
       const target = idx + dir;
-      if (idx < 0 || target < 0 || target >= p.tracks.length) return p;
-      const next = [...p.tracks];
+      if (idx < 0 || target < 0 || target >= curTracks.length) return { tracks: curTracks, clips: curClips };
+      const next = [...curTracks];
       const [item] = next.splice(idx, 1);
       next.splice(target, 0, item);
-      return { ...p, tracks: next };
+      return { tracks: next, clips: curClips };
     });
-  }, [commitProjectChange]);
+  }, [commitScopeChange]);
 
   const deleteTrack = useCallback((trackId: string) => {
-    commitProjectChange((p) => {
-      if (p.tracks.length <= 1) return p;
+    commitScopeChange((curTracks, curClips) => {
+      if (curTracks.length <= 1) return { tracks: curTracks, clips: curClips };
       return {
-        ...p,
-        tracks: p.tracks.filter((t) => t.id !== trackId),
-        clips: p.clips.filter((c) => c.trackId !== trackId),
+        tracks: curTracks.filter((t) => t.id !== trackId),
+        clips: curClips.filter((c) => c.trackId !== trackId),
       };
     });
-  }, [commitProjectChange]);
+  }, [commitScopeChange]);
 
   const updateClip = useCallback((clipId: string, updater: (clip: Clip) => Clip, recordHistory = true) => {
-    commitProjectChange((p) => ({
-      ...p,
-      clips: p.clips.map((c) => (c.id === clipId ? updater(c) : c)),
+    commitScopeChange((curTracks, curClips) => ({
+      tracks: curTracks,
+      clips: curClips.map((c) => (c.id === clipId ? updater(c) : c)),
     }), recordHistory);
-  }, [commitProjectChange]);
+  }, [commitScopeChange]);
 
   const batchMoveClips = useCallback(
     (moves: { clipId: string; startTime: number; trackId?: string }[], recordHistory = true) => {
       if (moves.length === 0) return;
       const moveMap = new Map(moves.map((m) => [m.clipId, m]));
-      commitProjectChange((p) => ({
-        ...p,
-        clips: p.clips.map((c) => {
+      commitScopeChange((curTracks, curClips) => ({
+        tracks: curTracks,
+        clips: curClips.map((c) => {
           const mv = moveMap.get(c.id);
           if (!mv) return c;
           return {
@@ -1246,14 +1451,15 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }),
       }), recordHistory);
     },
-    [commitProjectChange]
+    [commitScopeChange]
   );
 
   const splitClipAtPlayhead = useCallback((clipId?: string) => {
-    if (!projectRef.current) return;
+    const scope = getActiveScope();
+    if (!scope) return;
     const playT = playheadTimeRef.current;
     const targetId = clipId || selectedClipId;
-    const target = projectRef.current.clips.find((c) => c.id === targetId);
+    const target = scope.clips.find((c) => c.id === targetId);
     if (!target) {
       notify('Select a clip under the playhead to split.', 'info');
       return;
@@ -1269,24 +1475,21 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
 
     const left: Clip = { ...target, duration: splitLocal };
-    const right: Clip = {
-      ...structuredClone(target),
-      id: generateId('clp'),
-      startTime: playT,
-      duration: target.duration - splitLocal,
-      sourceStart: target.sourceStart + splitLocal * (target.speed || 1),
-    };
+    const right = cloneClipWithNewIds(target, playT);
+    right.duration = target.duration - splitLocal;
+    right.sourceStart = target.sourceStart + splitLocal * (target.speed || 1);
 
-    commitProjectChange((p) => ({
-      ...p,
-      clips: [...p.clips.filter((c) => c.id !== target.id), left, right],
+    commitScopeChange((curTracks, curClips) => ({
+      tracks: curTracks,
+      clips: [...curClips.filter((c) => c.id !== target.id), left, right],
     }));
     setSelectedClipId(right.id);
     notify('Split clip at playhead.', 'success');
-  }, [selectedClipId, commitProjectChange, notify, setSelectedClipId]);
+  }, [commitScopeChange, getActiveScope, notify, selectedClipId, setSelectedClipId]);
 
   const deleteClipById = useCallback((clipId?: string, ripple = false) => {
-    if (!projectRef.current) return;
+    const scope = getActiveScope();
+    if (!scope) return;
     const idsToDelete = clipId
       ? [clipId]
       : selectedClipIds.length > 0
@@ -1296,13 +1499,12 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           : [];
     if (idsToDelete.length === 0) return;
     const delSet = new Set(idsToDelete);
-    const targets = projectRef.current.clips.filter((c) => delSet.has(c.id));
+    const targets = scope.clips.filter((c) => delSet.has(c.id));
     if (targets.length === 0) return;
 
-    commitProjectChange((p) => {
-      let nextClips = p.clips.filter((c) => !delSet.has(c.id));
+    commitScopeChange((curTracks, curClips) => {
+      let nextClips = curClips.filter((c) => !delSet.has(c.id));
       if (ripple) {
-        // Compute total removed duration per track strictly ahead of downstream clips
         nextClips = nextClips.map((c) => {
           const shift = targets
             .filter((t) => t.trackId === c.trackId && c.startTime > t.startTime)
@@ -1310,15 +1512,16 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return shift > 0 ? { ...c, startTime: Math.max(0, c.startTime - shift) } : c;
         });
       }
-      return { ...p, clips: nextClips };
+      return { tracks: curTracks, clips: nextClips };
     });
     if (!clipId || delSet.has(selectedClipId || '')) {
       setSelectedClipId(null);
       setSelectedEffectId(null);
     }
-  }, [selectedClipId, selectedClipIds, commitProjectChange, setSelectedClipId]);
+  }, [commitScopeChange, getActiveScope, selectedClipId, selectedClipIds, setSelectedClipId]);
 
   const duplicateClipById = useCallback((clipId?: string) => {
+    const scope = getActiveScope();
     const ids = clipId
       ? [clipId]
       : selectedClipIds.length > 0
@@ -1326,64 +1529,64 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         : selectedClipId
           ? [selectedClipId]
           : [];
-    if (ids.length === 0 || !projectRef.current) return;
-    const origs = projectRef.current.clips.filter((c) => ids.includes(c.id));
+    if (ids.length === 0 || !scope) return;
+    const origs = scope.clips.filter((c) => ids.includes(c.id));
     if (origs.length === 0) return;
-    const copies: Clip[] = origs.map((orig) => ({
-      ...structuredClone(orig),
-      id: generateId('clp'),
-      name: `${orig.name} Copy`,
-      startTime: orig.startTime + orig.duration,
-    }));
-    commitProjectChange((p) => ({ ...p, clips: [...p.clips, ...copies] }));
+    const copies: Clip[] = origs.map((orig) => {
+      const cp = cloneClipWithNewIds(orig, orig.startTime + orig.duration);
+      cp.name = `${orig.name} Copy`;
+      return cp;
+    });
+    commitScopeChange((curTracks, curClips) => ({ tracks: curTracks, clips: [...curClips, ...copies] }));
     setSelectedClipIdState(copies[0].id);
     setSelectedClipIds(copies.map((c) => c.id));
-  }, [selectedClipId, selectedClipIds, commitProjectChange]);
+  }, [commitScopeChange, getActiveScope, selectedClipId, selectedClipIds]);
 
   const copySelectedClip = useCallback(() => {
-    if (!projectRef.current) return;
+    const scope = getActiveScope();
+    if (!scope) return;
     const ids = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : [];
-    const clips = projectRef.current.clips.filter((c) => ids.includes(c.id));
+    const clips = scope.clips.filter((c) => ids.includes(c.id));
     if (clips.length === 0) return;
     setCopiedClips(clips.map((c) => structuredClone(c)));
     notify(clips.length === 1 ? `Copied "${clips[0].name}"` : `Copied ${clips.length} clips`, 'info');
-  }, [selectedClipId, selectedClipIds, notify]);
+  }, [getActiveScope, notify, selectedClipId, selectedClipIds]);
 
   const cutSelectedClip = useCallback(() => {
-    if (!projectRef.current) return;
+    const scope = getActiveScope();
+    if (!scope) return;
     const ids = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : [];
-    const clips = projectRef.current.clips.filter((c) => ids.includes(c.id));
+    const clips = scope.clips.filter((c) => ids.includes(c.id));
     if (clips.length === 0) return;
     setCopiedClips(clips.map((c) => structuredClone(c)));
     const delSet = new Set(ids);
-    commitProjectChange((p) => ({
-      ...p,
-      clips: p.clips.filter((c) => !delSet.has(c.id)),
+    commitScopeChange((curTracks, curClips) => ({
+      tracks: curTracks,
+      clips: curClips.filter((c) => !delSet.has(c.id)),
     }));
     setSelectedClipId(null);
     setSelectedEffectId(null);
     notify(clips.length === 1 ? `Cut "${clips[0].name}"` : `Cut ${clips.length} clips`, 'info');
-  }, [selectedClipId, selectedClipIds, commitProjectChange, notify, setSelectedClipId]);
+  }, [commitScopeChange, getActiveScope, notify, selectedClipId, selectedClipIds, setSelectedClipId]);
 
   const pasteCopiedClip = useCallback(() => {
     if (copiedClips.length === 0 || !projectRef.current) return;
     const minStart = Math.min(...copiedClips.map((c) => c.startTime));
     const anchorT = playheadTimeRef.current;
-    const pastedList: Clip[] = copiedClips.map((c) => ({
-      ...structuredClone(c),
-      id: generateId('clp'),
-      startTime: Math.max(0, anchorT + (c.startTime - minStart)),
-    }));
-    commitProjectChange((p) => ({ ...p, clips: [...p.clips, ...pastedList] }));
+    const pastedList: Clip[] = copiedClips.map((c) =>
+      cloneClipWithNewIds(c, Math.max(0, anchorT + (c.startTime - minStart)))
+    );
+    commitScopeChange((curTracks, curClips) => ({ tracks: curTracks, clips: [...curClips, ...pastedList] }));
     setSelectedClipIdState(pastedList[0].id);
     setSelectedClipIds(pastedList.map((c) => c.id));
     notify(pastedList.length === 1 ? `Pasted "${pastedList[0].name}"` : `Pasted ${pastedList.length} clips`, 'info');
-  }, [copiedClips, commitProjectChange, notify]);
+  }, [commitScopeChange, copiedClips, notify]);
 
   const freezeFrameAtPlayhead = useCallback((clipId?: string) => {
     const id = clipId || selectedClipId;
-    if (!id || !projectRef.current) return;
-    const clip = projectRef.current.clips.find((c) => c.id === id);
+    const scope = getActiveScope();
+    if (!id || !scope) return;
+    const clip = scope.clips.find((c) => c.id === id);
     if (!clip) return;
     const local = clamp(currentTime - clip.startTime, 0, clip.duration);
     updateClip(id, (c) => ({
@@ -1392,13 +1595,13 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       freezeAt: local * (c.speed || 1),
     }));
     notify(clip.freezeFrame ? 'Unfroze frame.' : 'Froze frame at playhead.', 'info');
-  }, [selectedClipId, currentTime, updateClip, notify]);
+  }, [currentTime, getActiveScope, notify, selectedClipId, updateClip]);
 
   const removeTimelineGaps = useCallback(() => {
-    commitProjectChange((p) => {
+    commitScopeChange((curTracks, curClips) => {
       const nextClips: Clip[] = [];
-      for (const track of p.tracks) {
-        const trackClips = p.clips
+      for (const track of curTracks) {
+        const trackClips = curClips
           .filter((c) => c.trackId === track.id)
           .sort((a, b) => a.startTime - b.startTime);
         let cursor = 0;
@@ -1407,22 +1610,336 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           cursor += c.duration;
         }
       }
-      return { ...p, clips: nextClips };
+      return { tracks: curTracks, clips: nextClips };
     });
     notify('Removed all timeline gaps.', 'success');
-  }, [commitProjectChange, notify]);
+  }, [commitScopeChange, notify]);
 
-  // Effects (Clip Stack & Standalone Effect Tracks)
-  const addEffectToClip = useCallback((clipId: string, effectId: string) => {
+  // Compound Clips System
+  const createCompoundClip = useCallback((clipIds?: string[]) => {
+    const scope = getActiveScope();
+    if (!scope) return;
+    const targetIds = clipIds && clipIds.length > 0 ? clipIds : selectedClipIds;
+    const uniqueIds = Array.from(new Set(targetIds));
+    const selected = scope.clips.filter((c) => uniqueIds.includes(c.id));
+    if (selected.length < 2) {
+      notify('Select 2 or more timeline clips to create a Compound Clip.', 'info');
+      return;
+    }
+
+    const minStart = Math.min(...selected.map((c) => c.startTime));
+    const maxEnd = Math.max(...selected.map((c) => c.startTime + c.duration));
+    const spanDuration = Math.max(0.2, Number((maxEnd - minStart).toFixed(4)));
+
+    const usedTrackIds = new Set(selected.map((c) => c.trackId));
+    const trackMap = new Map<string, string>();
+    const innerTracks: Track[] = scope.tracks
+      .filter((t) => usedTrackIds.has(t.id))
+      .map((t) => {
+        const nid = generateId('trk');
+        trackMap.set(t.id, nid);
+        return { ...structuredClone(t), id: nid };
+      });
+    if (innerTracks.length === 0) {
+      innerTracks.push(createDefaultTrack('video', 1));
+    }
+
+    const innerClips: Clip[] = selected.map((orig) => {
+      const clone = structuredClone(orig);
+      clone.startTime = Number(Math.max(0, orig.startTime - minStart).toFixed(4));
+      clone.trackId = trackMap.get(orig.trackId) || innerTracks[0].id;
+      return clone;
+    });
+
+    const hostTrack =
+      scope.tracks.find((t) => t.type === 'video' && !t.locked) ||
+      scope.tracks.find((t) => t.type !== 'audio' && !t.locked) ||
+      scope.tracks[0];
+    if (!hostTrack) return;
+
+    const compoundIndex = scope.clips.filter((c) => c.kind === 'compound').length + 1;
+    const compoundId = generateId('cmp');
+    const compoundClip = createDefaultClip({
+      id: compoundId,
+      trackId: hostTrack.id,
+      name: `Compound Clip ${compoundIndex}`,
+      kind: 'compound',
+      startTime: Number(minStart.toFixed(4)),
+      duration: spanDuration,
+      sourceDuration: spanDuration,
+      compoundData: {
+        tracks: innerTracks,
+        clips: innerClips,
+      },
+    });
+
+    const selectedSet = new Set(selected.map((c) => c.id));
+    commitScopeChange((curTracks, curClips) => ({
+      tracks: curTracks,
+      clips: [...curClips.filter((c) => !selectedSet.has(c.id)), compoundClip],
+    }));
+    setSelectedClipId(compoundId);
+    notify(`Created "${compoundClip.name}" with ${innerClips.length} nested clips.`, 'success');
+  }, [commitScopeChange, getActiveScope, notify, selectedClipIds, setSelectedClipId]);
+
+  const openCompoundClip = useCallback((clipId: string) => {
+    const scope = getActiveScope();
+    if (!scope) return;
+    const found = scope.clips.find((c) => c.id === clipId && c.kind === 'compound' && c.compoundData);
+    if (!found || !found.compoundData) {
+      notify('Compound clip data could not be opened.', 'error');
+      return;
+    }
+    setIsPlaying(false);
+    setCompoundStack((prev) => [...prev, { clipId: found.id, name: found.name }]);
+    setCurrentTime(0);
+    setSelectedClipId(found.compoundData.clips[0]?.id || null);
+    setSelectedEffectId(null);
+    notify(`Opened compound timeline "${found.name}".`, 'info');
+  }, [getActiveScope, notify, setCurrentTime, setSelectedClipId]);
+
+  const exitCompoundClip = useCallback((depthIndex?: number) => {
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setSelectedClipId(null);
+    setSelectedEffectId(null);
+    setCompoundStack((prev) => {
+      if (depthIndex === 0) return [];
+      if (typeof depthIndex === 'number' && depthIndex > 0) return prev.slice(0, depthIndex);
+      return prev.slice(0, -1);
+    });
+  }, [setCurrentTime, setSelectedClipId]);
+
+  const renameCompoundClip = useCallback((clipId: string, name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    updateClip(clipId, (c) => ({ ...c, name: clean }));
+    setCompoundStack((prev) => prev.map((s) => (s.clipId === clipId ? { ...s, name: clean } : s)));
+  }, [updateClip]);
+
+  const duplicateCompoundClip = useCallback((clipId: string) => {
+    const scope = getActiveScope();
+    if (!scope) return;
+    const orig = scope.clips.find((c) => c.id === clipId && c.kind === 'compound');
+    if (!orig) return;
+    const copy = cloneClipWithNewIds(orig, orig.startTime + orig.duration);
+    copy.name = `${orig.name} Copy`;
+    commitScopeChange((curTracks, curClips) => ({
+      tracks: curTracks,
+      clips: [...curClips, copy],
+    }));
+    setSelectedClipId(copy.id);
+    notify(`Duplicated compound clip "${orig.name}".`, 'success');
+  }, [commitScopeChange, getActiveScope, notify, setSelectedClipId]);
+
+  const uncompoundClip = useCallback((clipId: string) => {
+    const scope = getActiveScope();
+    if (!scope) return;
+    const target = scope.clips.find((c) => c.id === clipId && c.kind === 'compound' && c.compoundData);
+    if (!target || !target.compoundData) return;
+
+    const innerData: CompoundClipData = target.compoundData;
+    const innerTrackTypeMap = new Map(innerData.tracks.map((t) => [t.id, t.type]));
+    const restoredIds: string[] = [];
+
+    commitScopeChange((curTracks, curClips) => {
+      let nextTracks = [...curTracks];
+      const remappedTrackId = new Map<string, string>();
+      for (const it of innerData.tracks) {
+        const match = nextTracks.find((pt) => pt.type === it.type);
+        if (match) {
+          remappedTrackId.set(it.id, match.id);
+        } else {
+          const ensured = ensureTrackInList(nextTracks, it.type);
+          nextTracks = ensured.tracks;
+          remappedTrackId.set(it.id, ensured.track.id);
+        }
+      }
+
+      const restoredClips: Clip[] = innerData.clips.map((ic) => {
+        const nextId = generateId('clp');
+        restoredIds.push(nextId);
+        const origType = innerTrackTypeMap.get(ic.trackId) || 'video';
+        const fallbackTrack = nextTracks.find((t) => t.type === origType) || nextTracks[0];
+        return {
+          ...structuredClone(ic),
+          id: nextId,
+          trackId: remappedTrackId.get(ic.trackId) || fallbackTrack.id,
+          startTime: Number((target.startTime + ic.startTime).toFixed(4)),
+        };
+      });
+
+      return {
+        tracks: nextTracks,
+        clips: [...curClips.filter((c) => c.id !== target.id), ...restoredClips],
+      };
+    });
+
+    if (restoredIds.length > 0) {
+      setSelectedClipIdState(restoredIds[0]);
+      setSelectedClipIds(restoredIds);
+    }
+    notify(`Uncompounded "${target.name}" into ${innerData.clips.length} timeline clips.`, 'success');
+  }, [commitScopeChange, getActiveScope, notify]);
+
+  // Pack & Asset Importer Actions
+  const refreshImportedStores = useCallback(async () => {
+    const [packs, assets] = await Promise.all([listImportedPacksFromDb(), listImportedAssetsFromDb()]);
+    setImportedPacks(packs);
+    setImportedAssets(assets);
+    loadAllImportedFonts().catch(() => {});
+  }, []);
+
+  const importPackZipFile = useCallback(
+    async (file: File, mode: 'zip' | 'after-effects-pack' = 'zip'): Promise<PackImportOutcome> => {
+      const outcome = await importZipArchive(file, mode);
+      await refreshImportedStores();
+      if (outcome.assets.length > 0) {
+        notify(`Imported "${outcome.pack.name}" (${outcome.assets.length} compatible items).`, 'success');
+      } else if (outcome.warnings.length > 0) {
+        notify(outcome.warnings[0], 'info');
+      }
+      return outcome;
+    },
+    [notify, refreshImportedStores]
+  );
+
+  const importPackFiles = useCallback(
+    async (
+      files: FileList | File[],
+      forcedFolder?: ImportFolderId,
+      sourceType: ImportedPackRecord['sourceType'] = 'assets',
+      packName?: string
+    ): Promise<PackImportOutcome> => {
+      const outcome = await importLoosePackFiles(files, forcedFolder, sourceType, packName);
+      await refreshImportedStores();
+      if (outcome.assets.length > 0) {
+        notify(`Imported ${outcome.assets.length} item(s) into "${outcome.pack.name}".`, 'success');
+      } else if (outcome.warnings.length > 0) {
+        notify(outcome.warnings[0], 'info');
+      }
+      return outcome;
+    },
+    [notify, refreshImportedStores]
+  );
+
+  const renameImportedPack = useCallback(async (packId: string, name: string) => {
+    await renameImportedPackInDb(packId, name);
+    await refreshImportedStores();
+    notify('Renamed imported pack.', 'info');
+  }, [notify, refreshImportedStores]);
+
+  const deleteImportedPack = useCallback(async (packId: string) => {
+    await deleteImportedPackFromDb(packId);
+    await refreshImportedStores();
+    notify('Deleted imported pack and its assets.', 'info');
+  }, [notify, refreshImportedStores]);
+
+  const deleteImportedAsset = useCallback(async (assetId: string) => {
+    await deleteImportedAssetFromDb(assetId);
+    await refreshImportedStores();
+    notify('Removed imported asset.', 'info');
+  }, [notify, refreshImportedStores]);
+
+  const applyImportedShakeOrPresetToClip = useCallback(
+    (clipId: string | null, item: ImportedAssetItem) => {
+      const presetEffects = item.presetEffects;
+      if (!presetEffects || presetEffects.length === 0) {
+        notify('This item does not contain VEXORA effect parameters.', 'info');
+        return;
+      }
+      const instances: EffectInstance[] = presetEffects.map((ef) => ({
+        ...structuredClone(ef),
+        id: generateId('ef'),
+      }));
+
+      const scope = getActiveScope();
+      const targetId = clipId || selectedClipId;
+      const hasClip = scope && targetId && scope.clips.some((c) => c.id === targetId);
+      if (hasClip && targetId) {
+        updateClip(targetId, (c) => ({
+          ...c,
+          effects: [...c.effects, ...instances],
+        }));
+        setSelectedEffectId(instances[0].id);
+        notify(`Applied "${item.name}" (${instances.length} FX) to clip.`, 'success');
+        return;
+      }
+
+      if (!projectRef.current) {
+        notify('Open a project first to apply presets onto a clip or effect track.', 'info');
+        return;
+      }
+      const newClipId = generateId('clp');
+      commitScopeChange((curTracks, curClips) => {
+        const { track, tracks } = ensureTrackInList(curTracks, 'effect');
+        const layerClip = createDefaultClip({
+          id: newClipId,
+          trackId: track.id,
+          name: `FX: ${item.name}`,
+          kind: 'effect-layer',
+          startTime: currentTime,
+          duration: 3,
+          effectTarget: { scope: 'adjustment-layer', targetClipId: null, targetClipIds: [] },
+          effects: instances,
+        });
+        return { tracks, clips: [...curClips, layerClip] };
+      });
+      setSelectedClipId(newClipId);
+      setSelectedEffectId(instances[0].id);
+      notify(`Added "${item.name}" as an Effect Track Layer.`, 'success');
+    },
+    [commitScopeChange, currentTime, getActiveScope, notify, selectedClipId, setSelectedClipId, updateClip]
+  );
+
+  const applyImportedAssetToTimeline = useCallback(
+    async (item: ImportedAssetItem, asOverlay?: boolean) => {
+      if (!projectRef.current) {
+        await createNewProject({ name: `${item.name.replace(/\.[^.]+$/, '')} Studio` });
+      }
+      if (item.assetKind === 'font') {
+        await loadAllImportedFonts();
+        notify(`Font "${item.fontFamily || item.name}" activated for Text Layers.`, 'success');
+        setScreenState('editor');
+        return;
+      }
+      if (item.assetKind === 'shake' || item.assetKind === 'preset') {
+        applyImportedShakeOrPresetToClip(selectedClipId, item);
+        setScreenState('editor');
+        return;
+      }
+      const mediaAsset = await createMediaAssetFromImported(item);
+      if (!mediaAsset) {
+        notify(`Could not load binary payload for "${item.name}".`, 'error');
+        return;
+      }
+      if (asOverlay) {
+        mediaAsset.isOverlay = true;
+      }
+      commitProjectChange((p) => ({ ...p, media: [mediaAsset, ...p.media] }), false);
+      setScreenState('editor');
+      addMediaToTimeline(mediaAsset, undefined, playheadTimeRef.current);
+      if (item.assetKind !== 'lut') {
+        notify(`Added "${item.name}" to timeline.`, 'success');
+      }
+    },
+    [addMediaToTimeline, applyImportedShakeOrPresetToClip, commitProjectChange, createNewProject, notify, selectedClipId]
+  );
+
+  // Effects (100% Free Complete Effects Engine)
+  const addEffectToClip = useCallback((
+    clipId: string,
+    effectId: string,
+    customParams?: Record<string, number | boolean | string>
+  ) => {
     const def = getEffectDefinition(effectId);
     if (!def) return;
-    if (def.isPremium && !ensurePremiumAccess(`Effect: ${def.name}`)) return;
     const instance: EffectInstance = {
       id: generateId('ef'),
       effectId: def.id,
       name: def.name,
       enabled: true,
-      params: createEffectDefaultParams(def),
+      params: customParams ? { ...createEffectDefaultParams(def), ...customParams } : createEffectDefaultParams(def),
     };
     updateClip(clipId, (c) => ({
       ...c,
@@ -1436,21 +1953,26 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         recentEffects: [effectId, ...s.recentEffects.filter((x) => x !== effectId)].slice(0, 16),
       };
     });
-  }, [ensurePremiumAccess, updateClip, updateSettings]);
+  }, [updateClip, updateSettings]);
 
-  const addEffectLayer = useCallback((effectId: string, target?: EffectTargetConfig, duration?: number) => {
-    if (!projectRef.current) return;
+  const addEffectLayer = useCallback((
+    effectId: string,
+    target?: EffectTargetConfig,
+    duration?: number,
+    customParams?: Record<string, number | boolean | string>
+  ) => {
+    const scope = getActiveScope();
+    if (!scope) return;
     const def = getEffectDefinition(effectId);
     if (!def) return;
-    if (def.isPremium && !ensurePremiumAccess(`Effect Layer: ${def.name}`)) return;
     const clipId = generateId('clp');
     const effId = generateId('ef');
-    const refClip = selectedClipId ? projectRef.current.clips.find((c) => c.id === selectedClipId) : undefined;
+    const refClip = selectedClipId ? scope.clips.find((c) => c.id === selectedClipId) : undefined;
     const startT = refClip ? refClip.startTime : currentTime;
     const dur = duration ?? (refClip ? refClip.duration : 4);
 
-    commitProjectChange((p) => {
-      const { track, tracks } = ensureTrackForType(p, 'effect');
+    commitScopeChange((curTracks, curClips) => {
+      const { track, tracks } = ensureTrackInList(curTracks, 'effect');
       const layerClip = createDefaultClip({
         id: clipId,
         trackId: track.id,
@@ -1469,11 +1991,11 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             effectId: def.id,
             name: def.name,
             enabled: true,
-            params: createEffectDefaultParams(def),
+            params: customParams ? { ...createEffectDefaultParams(def), ...customParams } : createEffectDefaultParams(def),
           },
         ],
       });
-      return { ...p, tracks, clips: [...p.clips, layerClip] };
+      return { tracks, clips: [...curClips, layerClip] };
     });
     setSelectedClipId(clipId);
     setSelectedEffectId(effId);
@@ -1483,7 +2005,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         : s
     );
     notify(`Added separate "${def.name}" Effect track layer.`, 'success');
-  }, [commitProjectChange, currentTime, ensurePremiumAccess, notify, selectedClipId, selectedClipIds, setSelectedClipId, updateSettings]);
+  }, [commitScopeChange, currentTime, getActiveScope, notify, selectedClipId, selectedClipIds, setSelectedClipId, updateSettings]);
 
   const updateEffectParam = useCallback((clipId: string, effectInstanceId: string, key: string, val: number | boolean | string) => {
     updateClip(clipId, (c) => ({
@@ -1551,11 +2073,11 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateClip]);
 
   const copyEffectsFromClip = useCallback((clipId: string) => {
-    const clip = projectRef.current?.clips.find((c) => c.id === clipId);
+    const clip = getActiveScope()?.clips.find((c) => c.id === clipId);
     if (!clip) return;
     setCopiedEffects(structuredClone(clip.effects));
     notify(`Copied ${clip.effects.length} effect(s).`, 'info');
-  }, [notify]);
+  }, [getActiveScope, notify]);
 
   const pasteEffectsToClip = useCallback((clipId: string) => {
     if (copiedEffects.length === 0) return;
@@ -1602,18 +2124,19 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [ensurePremiumAccess, notify, updateClip]);
 
   const addFilterLayer = useCallback((filterId: string, target?: EffectTargetConfig, duration?: number, intensityOverride?: number) => {
-    if (!projectRef.current) return;
+    const scope = getActiveScope();
+    if (!scope) return;
     const def = getFilterDefinition(filterId);
     if (def?.isPremium && !ensurePremiumAccess(`Filter Layer: ${def.name}`)) return;
     const inst = makeFilterInstance(filterId, intensityOverride);
     if (!inst) return;
     const clipId = generateId('clp');
-    const refClip = selectedClipId ? projectRef.current.clips.find((c) => c.id === selectedClipId) : undefined;
+    const refClip = selectedClipId ? scope.clips.find((c) => c.id === selectedClipId) : undefined;
     const startT = refClip ? refClip.startTime : currentTime;
     const dur = duration ?? (refClip ? refClip.duration : 4);
 
-    commitProjectChange((p) => {
-      const { track, tracks } = ensureTrackForType(p, 'filter');
+    commitScopeChange((curTracks, curClips) => {
+      const { track, tracks } = ensureTrackInList(curTracks, 'filter');
       const layerClip = createDefaultClip({
         id: clipId,
         trackId: track.id,
@@ -1628,11 +2151,11 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         },
         filters: [inst],
       });
-      return { ...p, tracks, clips: [...p.clips, layerClip] };
+      return { tracks, clips: [...curClips, layerClip] };
     });
     setSelectedClipId(clipId);
     notify(`Added separate "${inst.name}" Filter track layer.`, 'success');
-  }, [commitProjectChange, currentTime, ensurePremiumAccess, notify, selectedClipId, selectedClipIds, setSelectedClipId]);
+  }, [commitScopeChange, currentTime, ensurePremiumAccess, getActiveScope, notify, selectedClipId, selectedClipIds, setSelectedClipId]);
 
   const updateFilterOnClip = useCallback((clipId: string, filterInstanceId: string, patch: Partial<FilterInstance>) => {
     updateClip(clipId, (c) => ({
@@ -1669,8 +2192,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateClip]);
 
   const applyPresetToClip = useCallback((clipId: string, preset: EffectPreset) => {
-    const usesPremium = preset.isPremium || preset.effects.some((e) => getEffectDefinition(e.effectId)?.isPremium);
-    if (usesPremium && !ensurePremiumAccess(`Preset: ${preset.name}`)) return;
+    if (preset.isPremium && !ensurePremiumAccess(`Preset: ${preset.name}`)) return;
     updateClip(clipId, (c) => ({
       ...c,
       effects: [
@@ -1682,7 +2204,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [ensurePremiumAccess, updateClip, notify]);
 
   const saveClipEffectsAsPreset = useCallback(async (clipId: string, name: string, category: string) => {
-    const clip = projectRef.current?.clips.find((c) => c.id === clipId);
+    const clip = getActiveScope()?.clips.find((c) => c.id === clipId);
     if (!clip || clip.effects.length === 0) return;
     const preset: EffectPreset = {
       id: generateId('prs'),
@@ -1763,16 +2285,17 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [updateSettings]);
 
   const extractAudioFromClip = useCallback((clipId?: string) => {
-    if (!projectRef.current) return;
+    const scope = getActiveScope();
+    if (!scope) return;
     const id = clipId || selectedClipId;
-    const srcClip = projectRef.current.clips.find((c) => c.id === id);
+    const srcClip = scope.clips.find((c) => c.id === id);
     if (!srcClip || !srcClip.mediaId) {
       notify('Select a video clip with audio to extract its soundtrack.', 'info');
       return;
     }
     const audioClipId = generateId('clp');
-    commitProjectChange((p) => {
-      const { track, tracks } = ensureTrackForType(p, 'audio');
+    commitScopeChange((curTracks, curClips) => {
+      const { track, tracks } = ensureTrackInList(curTracks, 'audio');
       const extracted = createDefaultClip({
         id: audioClipId,
         trackId: track.id,
@@ -1786,17 +2309,16 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       extracted.sourceStart = srcClip.sourceStart;
       extracted.audio = { ...srcClip.audio, muted: false };
       return {
-        ...p,
         tracks,
         clips: [
-          ...p.clips.map((c) => (c.id === srcClip.id ? { ...c, audio: { ...c.audio, muted: true } } : c)),
+          ...curClips.map((c) => (c.id === srcClip.id ? { ...c, audio: { ...c.audio, muted: true } } : c)),
           extracted,
         ],
       };
     });
     setSelectedClipId(audioClipId);
     notify(`Extracted audio track from "${srcClip.name}".`, 'success');
-  }, [commitProjectChange, notify, selectedClipId, setSelectedClipId]);
+  }, [commitScopeChange, getActiveScope, notify, selectedClipId, setSelectedClipId]);
 
   const replaceClipMedia = useCallback((clipId: string, asset: MediaAsset) => {
     updateClip(clipId, (c) => ({
@@ -1834,9 +2356,9 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     updater: (clip: Clip) => Clip,
     recordHistory = false
   ) => {
-    commitProjectChange((p) => ({
-      ...p,
-      clips: p.clips.map((c) => {
+    commitScopeChange((curTracks, curClips) => ({
+      tracks: curTracks,
+      clips: curClips.map((c) => {
         if (c.id !== clipId) return c;
         const updated = updater(c);
         const existingList = updated.keyframes[propKey];
@@ -1854,7 +2376,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return updated;
       }),
     }), recordHistory);
-  }, [commitProjectChange, currentTime]);
+  }, [commitScopeChange, currentTime]);
 
   const addOrUpdateKeyframe = useCallback((clipId: string, propKey: string, kf: Keyframe) => {
     updateClip(clipId, (c) => ({
@@ -1943,7 +2465,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const jumpToAdjacentKeyframe = useCallback((clipId: string, dir: 'prev' | 'next') => {
-    const clip = projectRef.current?.clips.find((c) => c.id === clipId);
+    const clip = getActiveScope()?.clips.find((c) => c.id === clipId);
     if (!clip) return;
     const localTime = clamp(playheadTimeRef.current - clip.startTime, 0, clip.duration);
     const times = Array.from(
@@ -1964,14 +2486,14 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const target = next ?? times[times.length - 1];
       setCurrentTime(clip.startTime + target);
     }
-  }, [setCurrentTime]);
+  }, [getActiveScope, setCurrentTime]);
 
   const copyKeyframesFromClip = useCallback((clipId: string) => {
-    const clip = projectRef.current?.clips.find((c) => c.id === clipId);
+    const clip = getActiveScope()?.clips.find((c) => c.id === clipId);
     if (!clip) return;
     setCopiedKeyframes(structuredClone(clip.keyframes));
     notify(`Copied keyframes from "${clip.name}".`, 'info');
-  }, [notify]);
+  }, [getActiveScope, notify]);
 
   const pasteKeyframesToClip = useCallback((clipId: string) => {
     if (!copiedKeyframes) return;
@@ -1987,7 +2509,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [copiedKeyframes, notify, updateClip]);
 
   const copyPropertyKeyframes = useCallback((clipId: string, propKey: string) => {
-    const clip = projectRef.current?.clips.find((c) => c.id === clipId);
+    const clip = getActiveScope()?.clips.find((c) => c.id === clipId);
     if (!clip) return;
     const list = clip.keyframes[propKey];
     if (!list || list.length === 0) {
@@ -1999,7 +2521,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       keyframes: structuredClone(list),
     });
     notify(`Copied ${list.length} keyframe(s) from ${propKey}.`, 'info');
-  }, [notify]);
+  }, [getActiveScope, notify]);
 
   const pastePropertyKeyframes = useCallback((clipId: string, targetPropKey: string) => {
     if (!copiedPropKeyframes || !targetPropKey) return;
@@ -2016,10 +2538,75 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           .sort((a, b) => a.time - b.time),
       },
     }));
-    notify(`Pasted ${copiedPropKeyframes.keyframes.length} keyframe(s) onto ${targetPropKeyframes}.`, 'success');
+    notify(`Pasted ${copiedPropKeyframes.keyframes.length} keyframe(s) onto ${targetPropKey}.`, 'success');
   }, [copiedPropKeyframes, notify, updateClip]);
 
   // Free Beat Detection & Beat Sync Actions (100% Free — never gated by Premium)
+  const toggleSelectBeat = useCallback((markerId: string, multi: boolean) => {
+    setSelectedBeatIds((prev) => {
+      if (!multi) return [markerId];
+      return prev.includes(markerId) ? prev.filter((id) => id !== markerId) : [...prev, markerId];
+    });
+  }, []);
+
+  const duplicateSelectedBeats = useCallback(() => {
+    if (!projectRef.current || selectedBeatIds.length === 0) return;
+    const selSet = new Set(selectedBeatIds);
+    const existing = projectRef.current.beatMarkers || [];
+    const selected = existing.filter((m) => selSet.has(m.id));
+    if (selected.length === 0) return;
+    const created: BeatMarker[] = selected.map((m) => ({
+      ...m,
+      id: generateId('beat'),
+      time: Number((m.time + 0.5).toFixed(4)),
+      source: 'manual',
+      locked: false,
+    }));
+    commitProjectChange((p) => ({
+      ...p,
+      beatMarkers: [...(p.beatMarkers || []), ...created].sort((a, b) => a.time - b.time),
+    }));
+    setSelectedBeatIds(created.map((c) => c.id));
+    notify(`Duplicated ${created.length} beat marker(s).`, 'success');
+  }, [commitProjectChange, notify, selectedBeatIds]);
+
+  const deleteSelectedBeats = useCallback(() => {
+    if (!projectRef.current || selectedBeatIds.length === 0) return;
+    const selSet = new Set(selectedBeatIds);
+    commitProjectChange((p) => ({
+      ...p,
+      beatMarkers: (p.beatMarkers || []).filter((m) => !selSet.has(m.id) || m.locked),
+    }));
+    setSelectedBeatIds([]);
+    notify('Deleted unlocked selected beat markers.', 'info');
+  }, [commitProjectChange, notify, selectedBeatIds]);
+
+  const toggleLockSelectedBeats = useCallback(() => {
+    if (!projectRef.current || selectedBeatIds.length === 0) return;
+    const selSet = new Set(selectedBeatIds);
+    commitProjectChange((p) => ({
+      ...p,
+      beatMarkers: (p.beatMarkers || []).map((m) =>
+        selSet.has(m.id) ? { ...m, locked: !m.locked } : m
+      ),
+    }));
+  }, [commitProjectChange, selectedBeatIds]);
+
+  const generatePatternBeats = useCallback(() => {
+    const cur = projectRef.current;
+    const scope = getActiveScope();
+    if (!cur || !scope) return;
+    const maxClipEnd = scope.clips.reduce((mx, c) => Math.max(mx, c.startTime + c.duration), 0);
+    const dur = Math.max(12, maxClipEnd, (cur.beatSettings?.endTime || 0));
+    const cfg = cur.beatSettings || createDefaultBeatSettings();
+    const generated = generateBeatPatternMarkers(dur, cfg);
+    commitProjectChange((p) => ({
+      ...p,
+      beatMarkers: [...(p.beatMarkers || []).filter((m) => m.locked), ...generated].sort((a, b) => a.time - b.time),
+    }));
+    notify(`Generated ${generated.length} pattern beat markers (${cfg.beatPattern || 'four-on-floor'}).`, 'success');
+  }, [commitProjectChange, getActiveScope, notify]);
+
   const addBeatMarkerAtPlayhead = useCallback((atTime?: number, isStrong = true) => {
     if (!projectRef.current) return;
     const targetT = Math.max(0, Number(((atTime ?? playheadTimeRef.current)).toFixed(4)));
@@ -2032,6 +2619,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         time: targetT,
         strength: isStrong ? 1 : 0.65,
         source: 'manual',
+        beatType: 'manual',
         isStrong,
         color: p.beatSettings?.markerColor || '#f43f5e',
       };
@@ -2044,7 +2632,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const updateBeatMarker = useCallback((markerId: string, patch: Partial<BeatMarker>, recordHistory = true) => {
     commitProjectChange((p) => {
       const next = (p.beatMarkers || [])
-        .map((m) => (m.id === markerId ? { ...m, ...patch } : m))
+        .map((m) => (m.id === markerId ? (m.locked && patch.time !== undefined ? m : { ...m, ...patch }) : m))
         .sort((a, b) => a.time - b.time);
       return { ...p, beatMarkers: next };
     }, recordHistory);
@@ -2053,18 +2641,20 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const deleteBeatMarker = useCallback((markerId: string) => {
     commitProjectChange((p) => ({
       ...p,
-      beatMarkers: (p.beatMarkers || []).filter((m) => m.id !== markerId),
+      beatMarkers: (p.beatMarkers || []).filter((m) => m.id !== markerId || m.locked),
     }));
+    setSelectedBeatIds((prev) => prev.filter((id) => id !== markerId));
   }, [commitProjectChange]);
 
   const clearBeatMarkers = useCallback((sourceOnly?: 'auto' | 'manual') => {
     commitProjectChange((p) => ({
       ...p,
       beatMarkers: sourceOnly
-        ? (p.beatMarkers || []).filter((m) => m.source !== sourceOnly)
-        : [],
+        ? (p.beatMarkers || []).filter((m) => m.locked || m.source !== sourceOnly)
+        : (p.beatMarkers || []).filter((m) => m.locked),
     }));
-    notify(sourceOnly ? `Cleared ${sourceOnly} beat markers.` : 'Cleared all beat markers.', 'info');
+    setSelectedBeatIds([]);
+    notify(sourceOnly ? `Cleared unlocked ${sourceOnly} beat markers.` : 'Cleared unlocked beat markers.', 'info');
   }, [commitProjectChange, notify]);
 
   const updateBeatSettings = useCallback((patch: Partial<BeatDetectionSettings>) => {
@@ -2090,9 +2680,10 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const runAutoBeatDetection = useCallback(async (onProgress?: (pct: number) => void): Promise<{ count: number; bpm: number }> => {
     const cur = projectRef.current;
-    if (!cur) return { count: 0, bpm: 0 };
+    const scope = getActiveScope();
+    if (!cur || !scope) return { count: 0, bpm: 0 };
     const cfg = cur.beatSettings || createDefaultBeatSettings();
-    const res = await analyzeProjectAudioForBeats(cur, cfg, onProgress);
+    const res = await analyzeProjectAudioForBeats({ ...cur, tracks: scope.tracks, clips: scope.clips }, cfg, onProgress);
     if (res.trackClipCount === 0) {
       notify('Add an audio clip or video with audio track first to detect beats.', 'info');
       return { count: 0, bpm: 0 };
@@ -2102,7 +2693,7 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { count: 0, bpm: 0 };
     }
     commitProjectChange((p) => {
-      const manualMarkers = (p.beatMarkers || []).filter((m) => m.source === 'manual');
+      const manualMarkers = (p.beatMarkers || []).filter((m) => m.source === 'manual' || m.locked);
       const merged = [...manualMarkers, ...res.markers].sort((a, b) => a.time - b.time);
       return {
         ...p,
@@ -2115,13 +2706,14 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       'success'
     );
     return { count: res.markers.length, bpm: res.estimatedBpm };
-  }, [commitProjectChange, notify]);
+  }, [commitProjectChange, getActiveScope, notify]);
 
   const autoCutClipAtBeats = useCallback((clipId?: string, strongOnly = false) => {
     const cur = projectRef.current;
-    if (!cur) return;
+    const scope = getActiveScope();
+    if (!cur || !scope) return;
     const id = clipId || selectedClipId;
-    const target = cur.clips.find((c) => c.id === id);
+    const target = scope.clips.find((c) => c.id === id);
     if (!target) {
       notify('Select a clip on the timeline first to cut on beats.', 'info');
       return;
@@ -2136,7 +2728,6 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       .filter((t) => t > target.startTime + 0.12 && t < target.startTime + target.duration - 0.12)
       .sort((a, b) => a - b);
 
-    // Filter out cuts closer than 0.12s
     const filteredCuts: number[] = [];
     let lastCut = target.startTime;
     for (const t of cutPoints) {
@@ -2156,28 +2747,27 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const s = bounds[i];
       const e = bounds[i + 1];
       const offsetFromOrig = s - target.startTime;
-      pieces.push({
-        ...structuredClone(target),
-        id: i === 0 ? target.id : generateId('clp'),
-        startTime: s,
-        duration: Math.max(0.08, e - s),
-        sourceStart: target.sourceStart + offsetFromOrig * (target.speed || 1),
-      });
+      const piece = i === 0 ? { ...structuredClone(target), id: target.id } : cloneClipWithNewIds(target, s);
+      piece.startTime = s;
+      piece.duration = Math.max(0.08, e - s);
+      piece.sourceStart = target.sourceStart + offsetFromOrig * (target.speed || 1);
+      pieces.push(piece);
     }
 
-    commitProjectChange((p) => ({
-      ...p,
-      clips: [...p.clips.filter((c) => c.id !== target.id), ...pieces],
+    commitScopeChange((curTracks, curClips) => ({
+      tracks: curTracks,
+      clips: [...curClips.filter((c) => c.id !== target.id), ...pieces],
     }));
     setSelectedClipId(pieces[0].id);
     notify(`Auto-cut "${target.name}" into ${pieces.length} beat-synced segments!`, 'success');
-  }, [commitProjectChange, notify, selectedClipId, setSelectedClipId]);
+  }, [commitScopeChange, getActiveScope, notify, selectedClipId, setSelectedClipId]);
 
   const snapSelectedKeyframesToBeats = useCallback((clipId?: string, strongOnly = false) => {
     const cur = projectRef.current;
-    if (!cur) return;
+    const scope = getActiveScope();
+    if (!cur || !scope) return;
     const id = clipId || selectedClipId;
-    const target = cur.clips.find((c) => c.id === id);
+    const target = scope.clips.find((c) => c.id === id);
     if (!target) {
       notify('Select a clip with keyframes to snap to beats.', 'info');
       return;
@@ -2203,13 +2793,14 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     updateClip(target.id, (c) => ({ ...c, keyframes: nextKf }));
     notify(`Snapped ${snappedCount} keyframe(s) to nearby beats.`, 'success');
-  }, [notify, selectedClipId, updateClip]);
+  }, [getActiveScope, notify, selectedClipId, updateClip]);
 
   const snapClipTransitionsToBeats = useCallback((clipId?: string) => {
     const cur = projectRef.current;
-    if (!cur) return;
+    const scope = getActiveScope();
+    if (!cur || !scope) return;
     const id = clipId || selectedClipId;
-    const target = cur.clips.find((c) => c.id === id);
+    const target = scope.clips.find((c) => c.id === id);
     const markers = cur.beatMarkers || [];
     if (!target || markers.length === 0) {
       notify('Select a clip and ensure beat markers exist first.', 'info');
@@ -2227,7 +2818,52 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), transitionOnBeat: true },
     }));
     notify('Aligned clip boundaries & transitions to beats.', 'success');
-  }, [notify, selectedClipId, updateClip]);
+  }, [getActiveScope, notify, selectedClipId, updateClip]);
+
+  const snapEffectsToBeats = useCallback((clipId?: string) => {
+    const cur = projectRef.current;
+    const scope = getActiveScope();
+    if (!cur || !scope) return;
+    const markers = cur.beatMarkers || [];
+    if (markers.length === 0) {
+      notify('Detect or add beat markers first.', 'info');
+      return;
+    }
+    const id = clipId || selectedClipId;
+    const target = scope.clips.find((c) => c.id === id);
+    if (!target) {
+      notify('Select a clip or effect layer first.', 'info');
+      return;
+    }
+    const nearestStart = findNearestBeatTime(markers, target.startTime, 1.5);
+    const nextStart = nearestStart ? nearestStart.time : target.startTime;
+    const nextKf: Record<string, Keyframe[]> = {};
+    for (const [propKey, list] of Object.entries(target.keyframes || {})) {
+      nextKf[propKey] = list
+        .map((kf) => {
+          const absTime = nextStart + kf.time;
+          const nearest = findNearestBeatTime(markers, absTime, 1.5);
+          if (!nearest) return kf;
+          return { ...kf, time: Number(clamp(nearest.time - nextStart, 0, target.duration).toFixed(4)) };
+        })
+        .sort((a, b) => a.time - b.time);
+    }
+    updateClip(target.id, (c) => ({
+      ...c,
+      startTime: Number(nextStart.toFixed(4)),
+      keyframes: nextKf,
+      beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), enabled: true },
+    }));
+    notify(`Snapped "${target.name}" timing, keyframes & beat sync to nearest beats.`, 'success');
+  }, [getActiveScope, notify, selectedClipId, updateClip]);
+
+  const applyBeatPresetToClip = useCallback((clipId: string, presetId: BeatAnimationPresetId) => {
+    updateClip(clipId, (c) => ({
+      ...c,
+      beatSync: buildBeatSyncConfigForPreset(presetId, c.beatSync),
+    }));
+    notify(`Applied beat animation preset "${presetId.replace('beat-', '').toUpperCase()}".`, 'success');
+  }, [notify, updateClip]);
 
   const applyBeatPulseToClip = useCallback((clipId: string, patch: Partial<BeatSyncConfig>) => {
     updateClip(clipId, (c) => ({
@@ -2236,7 +2872,24 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }), false);
   }, [updateClip]);
 
+  const setLoopRegion = useCallback((patch: { loopEnabled?: boolean; loopStart?: number; loopEnd?: number }) => {
+    commitProjectChange((p) => {
+      const nextStart = patch.loopStart !== undefined ? Math.max(0, Number(patch.loopStart.toFixed(3))) : (p.loopStart ?? 0);
+      const nextEnd = patch.loopEnd !== undefined ? Math.max(nextStart + 0.1, Number(patch.loopEnd.toFixed(3))) : (p.loopEnd ?? Math.max(4, nextStart + 4));
+      return {
+        ...p,
+        loopEnabled: patch.loopEnabled !== undefined ? patch.loopEnabled : p.loopEnabled,
+        loopStart: nextStart,
+        loopEnd: nextEnd,
+      };
+    }, false);
+  }, [commitProjectChange]);
+
   const allPresets = useMemo(() => [...customPresets, ...BUILTIN_PRESETS], [customPresets]);
+  const importedFonts = useMemo(
+    () => importedAssets.filter((a) => a.assetKind === 'font' && a.fontFamily),
+    [importedAssets]
+  );
 
   const value = useMemo<VexoraContextValue>(() => ({
     screen,
@@ -2250,11 +2903,16 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     resetAllSettings,
     recentProjects,
     project,
+    activeProject,
+    compoundStack,
     recoveryProject,
     dismissRecovery,
     restoreRecovery,
     customPresets,
     allPresets,
+    importedPacks,
+    importedAssets,
+    importedFonts,
     selectedClipId,
     setSelectedClipId,
     selectedClipIds,
@@ -2333,6 +2991,19 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     hasCopiedClips: copiedClips.length > 0,
     freezeFrameAtPlayhead,
     removeTimelineGaps,
+    createCompoundClip,
+    openCompoundClip,
+    exitCompoundClip,
+    renameCompoundClip,
+    duplicateCompoundClip,
+    uncompoundClip,
+    importPackZipFile,
+    importPackFiles,
+    renameImportedPack,
+    deleteImportedPack,
+    deleteImportedAsset,
+    applyImportedAssetToTimeline,
+    applyImportedShakeOrPresetToClip,
     addEffectToClip,
     addEffectLayer,
     updateEffectParam,
@@ -2378,6 +3049,13 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     pastePropertyKeyframes,
     hasCopiedPropertyKeyframes: Boolean(copiedPropKeyframes),
     copiedPropertySource: copiedPropKeyframes?.sourceProp || null,
+    selectedBeatIds,
+    setSelectedBeatIds,
+    toggleSelectBeat,
+    duplicateSelectedBeats,
+    deleteSelectedBeats,
+    toggleLockSelectedBeats,
+    generatePatternBeats,
     addBeatMarkerAtPlayhead,
     updateBeatMarker,
     deleteBeatMarker,
@@ -2388,7 +3066,10 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     autoCutClipAtBeats,
     snapSelectedKeyframesToBeats,
     snapClipTransitionsToBeats,
+    snapEffectsToBeats,
+    applyBeatPresetToClip,
     applyBeatPulseToClip,
+    setLoopRegion,
     authUser,
     premiumStatus,
     premiumConfig,
@@ -2414,11 +3095,16 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     resetAllSettings,
     recentProjects,
     project,
+    activeProject,
+    compoundStack,
     recoveryProject,
     dismissRecovery,
     restoreRecovery,
     customPresets,
     allPresets,
+    importedPacks,
+    importedAssets,
+    importedFonts,
     selectedClipId,
     setSelectedClipId,
     selectedClipIds,
@@ -2487,6 +3173,19 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     copiedClips.length,
     freezeFrameAtPlayhead,
     removeTimelineGaps,
+    createCompoundClip,
+    openCompoundClip,
+    exitCompoundClip,
+    renameCompoundClip,
+    duplicateCompoundClip,
+    uncompoundClip,
+    importPackZipFile,
+    importPackFiles,
+    renameImportedPack,
+    deleteImportedPack,
+    deleteImportedAsset,
+    applyImportedAssetToTimeline,
+    applyImportedShakeOrPresetToClip,
     addEffectToClip,
     addEffectLayer,
     updateEffectParam,
@@ -2530,6 +3229,12 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     copyPropertyKeyframes,
     pastePropertyKeyframes,
     copiedPropKeyframes,
+    selectedBeatIds,
+    toggleSelectBeat,
+    duplicateSelectedBeats,
+    deleteSelectedBeats,
+    toggleLockSelectedBeats,
+    generatePatternBeats,
     addBeatMarkerAtPlayhead,
     updateBeatMarker,
     deleteBeatMarker,
@@ -2540,7 +3245,10 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     autoCutClipAtBeats,
     snapSelectedKeyframesToBeats,
     snapClipTransitionsToBeats,
+    snapEffectsToBeats,
+    applyBeatPresetToClip,
     applyBeatPulseToClip,
+    setLoopRegion,
     authUser,
     premiumStatus,
     premiumConfig,

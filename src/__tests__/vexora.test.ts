@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { FEATURE_STATUS_MATRIX, PROJECT_TEMPLATES } from '../data/presetsAndTemplates';
 import { computeMotionEffectDelta } from '../effects/effectAlgorithms';
-import { EFFECT_CATEGORIES, EFFECT_CATALOG, createEffectDefaultParams, getEffectDefinition } from '../effects/effectRegistry';
+import { EFFECT_CATEGORIES, EFFECT_CATALOG, createEffectDefaultParams, getEffectDefinition, matchesEffectCategory } from '../effects/effectRegistry';
 import { computeClipAudioGainAtTime, extractWaveformPeaks } from '../engine/audioEngine';
+import {
+  BEAT_ANIMATION_PRESETS,
+  buildBeatSyncConfigForPreset,
+  evaluateBeatSyncPulse,
+  generateBeatPatternMarkers,
+  getMusicalBeatGridLines,
+} from '../engine/beatEngine';
 import { detectExportCapabilities, estimateExportSizeBytes, getProjectDuration } from '../engine/exporter';
 import {
   clearAutosaveSnapshot,
@@ -22,7 +29,13 @@ import {
 } from '../storage/indexedDb';
 import { TRANSITION_CATALOG, TRANSITION_CATEGORIES } from '../transitions/transitionRegistry';
 import { Clip } from '../types/vexora';
-import { createDefaultClip, createDefaultSettings, createEmptyProject, sanitizeProject } from '../utils/defaults';
+import {
+  createDefaultBeatSettings,
+  createDefaultClip,
+  createDefaultSettings,
+  createEmptyProject,
+  sanitizeProject,
+} from '../utils/defaults';
 import { applyEasing, evaluateKeyframes, removeKeyframe, solveCubicBezier, upsertKeyframe } from '../utils/keyframes';
 import { formatBytes, formatTimecode, hexToRgb, parseCubeLut, rgbToHsv } from '../utils/math';
 
@@ -487,13 +500,16 @@ describe('VEXORA Core Studio Suite', () => {
     expect(projectFromTpl.clips[0].effects[0].effectId).toBe('glow');
   });
 
-  it('22. Exposes all 17 interactive studio tutorials including 19-step How to Add and Edit Effects', async () => {
+  it('22. Exposes all 18 interactive studio tutorials including 19-step How to Add and Edit Effects and Compound Clips', async () => {
     const { INTERACTIVE_TUTORIALS } = await import('../data/tutorialsData');
-    expect(INTERACTIVE_TUTORIALS.length).toBe(17);
+    expect(INTERACTIVE_TUTORIALS.length).toBe(18);
     const effectsTut = INTERACTIVE_TUTORIALS.find((t) => t.id === 'how-to-add-and-edit-effects');
     expect(effectsTut).toBeDefined();
     expect(effectsTut?.title).toBe('How to Add and Edit Effects');
     expect(effectsTut?.steps.length).toBe(19);
+    const compoundTut = INTERACTIVE_TUTORIALS.find((t) => t.id === 'how-to-compound-clips');
+    expect(compoundTut).toBeDefined();
+    expect(compoundTut?.steps.length).toBe(4);
     for (const tut of INTERACTIVE_TUTORIALS) {
       expect(tut.steps.length).toBeGreaterThanOrEqual(3);
       for (const step of tut.steps) {
@@ -502,7 +518,7 @@ describe('VEXORA Core Studio Suite', () => {
     }
   });
 
-  it('23. Registers all newly upgraded Premium effects with descriptions, interactive schemas, and isPremium flags', () => {
+  it('23. Keeps ALL Effects Library items 100% FREE with Section 3A uppercase categories and interactive schemas', () => {
     const requiredIds = [
       'gaussian-blur',
       'directional-blur',
@@ -578,11 +594,42 @@ describe('VEXORA Core Studio Suite', () => {
       'time-displacement',
       'pixel-motion',
     ];
+    for (const def of EFFECT_CATALOG) {
+      expect(def.isPremium, `Effect should be free: ${def.id}`).toBe(false);
+    }
     for (const id of requiredIds) {
       const def = getEffectDefinition(id);
       expect(def, `Missing effect: ${id}`).toBeDefined();
-      expect(def?.isPremium).toBe(true);
+      expect(def?.isPremium).toBe(false);
       expect(def?.description.length).toBeGreaterThan(8);
+    }
+    const section3ACategories = [
+      'FREE EFFECTS',
+      'BLUR',
+      'DISTORTION',
+      'LIGHTING',
+      'COLOR',
+      'STYLIZATION',
+      'MOTION',
+      'GLITCH',
+      'TEXT EFFECTS',
+      'SHADOWS AND GLOW',
+      'SHARPENING',
+      'NOISE AND TEXTURE',
+      'MASKING',
+      'COMPOSITING',
+      'CHROMATIC EFFECTS',
+      'CAMERA EFFECTS',
+      'ATMOSPHERIC EFFECTS',
+      'GEOMETRIC EFFECTS',
+      'AUDIO REACTIVE EFFECTS',
+      'CUSTOM EFFECTS',
+    ] as const;
+    for (const cat of section3ACategories) {
+      expect(EFFECT_CATEGORIES).toContain(cat);
+      if (cat !== 'CUSTOM EFFECTS') {
+        expect(EFFECT_CATALOG.some((e) => matchesEffectCategory(e, cat)), `Category empty: ${cat}`).toBe(true);
+      }
     }
     expect(getEffectDefinition('curves')?.params.some((p) => p.type === 'curves')).toBe(true);
     expect(getEffectDefinition('liquify')?.params.some((p) => p.type === 'liquify-pad')).toBe(true);
@@ -685,7 +732,7 @@ describe('VEXORA Core Studio Suite', () => {
     freeProject.clips.push(freeClip);
     expect(getProjectPremiumUsage(freeProject).hasPremium).toBe(false);
 
-    const premProject = createEmptyProject({ name: 'Pro FX Edit' });
+    const premProject = createEmptyProject({ name: 'Pro Look Edit' });
     const premClip = createDefaultClip({
       trackId: premProject.tracks[0].id,
       name: 'FX Clip',
@@ -695,6 +742,22 @@ describe('VEXORA Core Studio Suite', () => {
     });
     premClip.effects = [
       { id: 'ef_1', effectId: 'corner-pin', name: 'Corner Pin', enabled: true, params: { topLeftX: 10 } },
+    ];
+    premClip.filters = [
+      {
+        id: 'flt_prem',
+        filterId: 'golden-hour',
+        name: 'Golden Hour',
+        enabled: true,
+        intensity: 80,
+        opacity: 1,
+        brightness: 8,
+        contrast: 10,
+        saturation: 18,
+        warmth: 42,
+        tint: 6,
+        blendMode: 'source-over',
+      },
     ];
     premClip.transitionIn = {
       transitionId: 'film-burn-transition',
@@ -706,7 +769,8 @@ describe('VEXORA Core Studio Suite', () => {
     premProject.clips.push(premClip);
     const usage = getProjectPremiumUsage(premProject);
     expect(usage.hasPremium).toBe(true);
-    expect(usage.effects).toContain('Corner Pin');
+    expect(usage.effects.length).toBe(0);
+    expect(usage.filters).toContain('Golden Hour');
     expect(usage.transitions).toContain('Film Burn Transition');
   });
 
@@ -792,6 +856,318 @@ describe('VEXORA Core Studio Suite', () => {
     const presetMap = buildAnimationPresetKeyframes('elastic', clip);
     expect((presetMap['transform.scaleX'] || []).length).toBeGreaterThanOrEqual(3);
   });
+
+  it('29. Supports all 15 editable Beat Presets, musical time signatures, pattern generation, and beat pulse FX', () => {
+    expect(BEAT_ANIMATION_PRESETS.length).toBe(15);
+    const impactCfg = buildBeatSyncConfigForPreset('beat-impact');
+    expect(impactCfg.enabled).toBe(true);
+    expect(impactCfg.preset).toBe('beat-impact');
+    expect(impactCfg.impactForce).toBeGreaterThan(0);
+
+    const baseBeat = createDefaultBeatSettings();
+    const grid44 = getMusicalBeatGridLines(4, {
+      ...baseBeat,
+      bpmOverride: 120,
+      beatOffset: 0,
+      timeSignature: '4/4',
+      showBeatGrid: true,
+    });
+    expect(grid44.filter((g) => g.isBarStart).length).toBeGreaterThanOrEqual(2);
+    expect(grid44[4].bar).toBe(2);
+    expect(grid44[4].beatInBar).toBe(1);
+
+    const grid34 = getMusicalBeatGridLines(4, {
+      ...baseBeat,
+      bpmOverride: 120,
+      beatOffset: 0,
+      timeSignature: '3/4',
+    });
+    expect(grid34[3].bar).toBe(2);
+    expect(grid34[3].isBarStart).toBe(true);
+
+    const patternMarkers = generateBeatPatternMarkers(4, {
+      ...baseBeat,
+      bpmOverride: 120,
+      beatOffset: 0,
+      timeSignature: '4/4',
+      beatPattern: 'trap-kick-snare',
+    });
+    expect(patternMarkers.some((m) => m.beatType === 'kick')).toBe(true);
+    expect(patternMarkers.some((m) => m.beatType === 'snare')).toBe(true);
+
+    const evalHit = evaluateBeatSyncPulse(patternMarkers, 0.02, impactCfg);
+    expect(evalHit.pulse).toBeGreaterThan(0.5);
+    expect(evalHit.blurPx).toBeGreaterThan(0);
+    expect(evalHit.rgbSplitPx).toBeGreaterThan(0);
+  });
+
+  it('30. Preserves nested Compound Clips, inner tracks/clips, and durations across serialization', async () => {
+    const { createDefaultTrack } = await import('../utils/defaults');
+    const root = createEmptyProject({ name: 'Compound Host' });
+    const innerTrack = createDefaultTrack('video', 1);
+    const innerClip = createDefaultClip({ trackId: innerTrack.id, name: 'Inner Shot', kind: 'shape', startTime: 0, duration: 5.5 });
+    const compoundClip = createDefaultClip({
+      trackId: root.tracks[0].id,
+      name: 'Intro Sequence',
+      kind: 'compound',
+      startTime: 1,
+      duration: 5.5,
+      compoundData: {
+        tracks: [innerTrack],
+        clips: [innerClip],
+      },
+    });
+    root.clips.push(compoundClip);
+
+    const serialized = serializeProjectFile(root);
+    const parsed = parseProjectFile(serialized);
+    expect(parsed.project?.clips[0].kind).toBe('compound');
+    expect(parsed.project?.clips[0].compoundData?.clips.length).toBe(1);
+    expect(parsed.project?.clips[0].compoundData?.clips[0].name).toBe('Inner Shot');
+    expect(getProjectDuration(parsed.project!)).toBe(6.5);
+  });
+
+  it('31. Computes Waveform, RGB Parade, and Vectorscope data accurately from pixel buffers', async () => {
+    const { computeColorScopesFromPixels } = await import('../components/ColorScopesPanel');
+    const w = 16;
+    const h = 16;
+    const pixels = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      pixels[i * 4] = 220;
+      pixels[i * 4 + 1] = 100;
+      pixels[i * 4 + 2] = 40;
+      pixels[i * 4 + 3] = 255;
+    }
+    const snap = computeColorScopesFromPixels(pixels, w, h);
+    expect(snap.avgLuma).toBeGreaterThan(40);
+    expect(snap.peakLuma).toBeGreaterThan(40);
+    expect(snap.waveform.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    expect(snap.paradeR.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+    expect(snap.vector.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+  });
+
+  it('32. Imports ZIP packs safely: classifies SHAKES & LUTs, blocks executable scripts, and generates honest AE report', async () => {
+    const JSZip = (await import('jszip')).default;
+    const { importZipArchive } = await import('../storage/packImporter');
+
+    const zip = new JSZip();
+    zip.file(
+      'SHAKES/Heavy_Impact_Shake.json',
+      JSON.stringify({
+        name: 'Heavy Impact Shake',
+        effects: [{ effectId: 'camera-shake', name: 'Camera Shake', enabled: true, params: { intensity: 72, frequency: 16 } }],
+      })
+    );
+    zip.file(
+      'LUTS/Teal_Orange_Test.cube',
+      'LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n'
+    );
+    zip.file('Scripts/unsafe_macro.jsx', 'alert("evil");');
+    zip.file('Plugins/plugin.aex', 'binary');
+    zip.file('Projects/MainComp.aep', 'RIFX...');
+
+    const blob = await zip.generateAsync({ type: 'uint8array' });
+    const fakeFile = {
+      name: 'Creator_Edit_Pack.zip',
+      size: blob.byteLength,
+      arrayBuffer: async () => blob.buffer.slice(blob.byteOffset, blob.byteOffset + blob.byteLength),
+    } as unknown as File;
+
+    const outcome = await importZipArchive(fakeFile, 'after-effects-pack');
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.assets.some((a) => a.folder === 'SHAKES' && a.assetKind === 'shake')).toBe(true);
+    expect(outcome.assets.some((a) => a.folder === 'LUTS' && a.assetKind === 'lut')).toBe(true);
+    expect(outcome.pack.aeReport).toBeDefined();
+    expect(outcome.pack.aeReport?.blockedScripts).toContain('Scripts/unsafe_macro.jsx');
+    expect(outcome.pack.aeReport?.blockedScripts).toContain('Plugins/plugin.aex');
+    expect(outcome.pack.aeReport?.detectedAeFiles).toContain('Projects/MainComp.aep');
+    expect(outcome.pack.aeReport?.importedCount).toBe(2);
+  });
+
+  it('33. Registers Eye Glow and Hair Glow as 100% free effects with all required controls', () => {
+    const eyeDef = getEffectDefinition('eye-glow');
+    const hairDef = getEffectDefinition('hair-glow');
+    expect(eyeDef).toBeDefined();
+    expect(hairDef).toBeDefined();
+    expect(eyeDef?.category).toBe('FREE EFFECTS');
+    expect(hairDef?.category).toBe('FREE EFFECTS');
+    expect(eyeDef?.isPremium).toBe(false);
+    expect(hairDef?.isPremium).toBe(false);
+    expect(matchesEffectCategory(eyeDef!, 'FREE EFFECTS')).toBe(true);
+    expect(matchesEffectCategory(hairDef!, 'FREE EFFECTS')).toBe(true);
+
+    const eyeKeys = new Set(eyeDef!.params.map((p) => p.key));
+    for (const req of [
+      'glowIntensity',
+      'glowRadius',
+      'glowBrightness',
+      'glowOpacity',
+      'autoColor',
+      'glowColor',
+      'outerGlow',
+      'innerGlow',
+      'irisGlow',
+      'pupilProtection',
+      'edgeFeather',
+      'colorSaturation',
+      'trackingEnabled',
+      'trackingAccuracy',
+      'glowAnimation',
+      'pulseSpeed',
+      'pulseIntensity',
+      'manualCorrection',
+      'leftEyeX',
+      'leftEyeY',
+      'rightEyeX',
+      'rightEyeY',
+    ]) {
+      expect(eyeKeys.has(req)).toBe(true);
+    }
+
+    const hairKeys = new Set(hairDef!.params.map((p) => p.key));
+    for (const req of [
+      'glowIntensity',
+      'glowRadius',
+      'glowBrightness',
+      'glowOpacity',
+      'autoColor',
+      'glowColor',
+      'innerGlow',
+      'outerGlow',
+      'hairEdgeFeather',
+      'strandDetail',
+      'highlightIntensity',
+      'shadowProtection',
+      'trackingEnabled',
+      'trackingAccuracy',
+      'glowAnimation',
+      'pulseSpeed',
+      'pulseIntensity',
+      'manualCorrection',
+      'hairCenterX',
+      'hairCenterY',
+      'hairSpread',
+      'maskSensitivity',
+    ]) {
+      expect(hairKeys.has(req)).toBe(true);
+    }
+  });
+
+  it('34. Classifies natural eye and hair colors accurately for automatic glow tinting', async () => {
+    const { classifyEyeColor, classifyHairColor } = await import('../engine/visionSegmentation');
+
+    expect(classifyEyeColor([{ r: 45, g: 130, b: 225 }]).colorName).toBe('Blue');
+    expect(classifyEyeColor([{ r: 42, g: 175, b: 82 }]).colorName).toBe('Green');
+    expect(classifyEyeColor([{ r: 120, g: 72, b: 36 }]).colorName).toBe('Brown');
+    expect(
+      classifyEyeColor([
+        { r: 64, g: 145, b: 62 },
+        { r: 165, g: 120, b: 42 },
+      ]).colorName
+    ).toBe('Hazel');
+    expect(classifyEyeColor([{ r: 145, g: 150, b: 158 }]).colorName).toBe('Grey');
+
+    expect(classifyHairColor([{ r: 22, g: 22, b: 24 }]).colorName).toBe('Black');
+    expect(classifyHairColor([{ r: 228, g: 196, b: 96 }]).colorName).toBe('Blonde');
+    expect(classifyHairColor([{ r: 105, g: 64, b: 36 }]).colorName).toBe('Brown');
+    expect(classifyHairColor([{ r: 198, g: 70, b: 34 }]).colorName).toBe('Red');
+    expect(classifyHairColor([{ r: 235, g: 238, b: 242 }]).colorName).toBe('White');
+    expect(classifyHairColor([{ r: 220, g: 45, b: 195 }]).colorName).toBe('Colored');
+  });
+
+  it('35. Detects eyes and hair on portrait buffers, respects fail-safe gating on empty frames, and honors manual correction', async () => {
+    const { detectEyesFromRgba, segmentHairFromRgba } = await import('../engine/visionSegmentation');
+    const w = 160;
+    const h = 120;
+
+    // 1. Blank/landscape non-face buffer -> MUST trigger fail-safe (detected = false)
+    const emptyBuf = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      emptyBuf[i * 4] = 28;
+      emptyBuf[i * 4 + 1] = 48;
+      emptyBuf[i * 4 + 2] = 92;
+      emptyBuf[i * 4 + 3] = 255;
+    }
+    const emptyEyes = detectEyesFromRgba(emptyBuf, w, h, { manualCorrection: false });
+    const emptyHair = segmentHairFromRgba(emptyBuf, w, h, { manualCorrection: false });
+    expect(emptyEyes.detected).toBe(false);
+    expect(emptyHair.detected).toBe(false);
+
+    // 2. Synthetic portrait buffer with warm skin face, brown crown/side hair, white sclera, blue iris, dark pupil
+    const portrait = new Uint8ClampedArray(w * h * 4);
+    const setPx = (x: number, y: number, r: number, g: number, b: number) => {
+      if (x < 0 || x >= w || y < 0 || y >= h) return;
+      const idx = (y * w + x) * 4;
+      portrait[idx] = r;
+      portrait[idx + 1] = g;
+      portrait[idx + 2] = b;
+      portrait[idx + 3] = 255;
+    };
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        // Cool studio backdrop
+        setPx(x, y, 22, 30, 48);
+        const dx = x - 80;
+        const dy = y - 62;
+        // Hair crown + side locks
+        if ((dx * dx) / (36 * 36) + ((y - 54) * (y - 54)) / (44 * 44) <= 1) {
+          const strandTint = (x % 4 === 0 ? 18 : 0);
+          setPx(x, y, 92 + strandTint, 54 + strandTint, 28 + Math.round(strandTint * 0.5));
+        }
+        // Facial skin oval
+        if ((dx * dx) / (23 * 23) + (dy * dy) / (28 * 28) <= 1 && y > 36) {
+          setPx(x, y, 232, 182, 148);
+        }
+      }
+    }
+
+    // Left eye at (70, 56), Right eye at (90, 56) with white sclera, blue iris, dark pupil
+    for (const ex of [70, 90]) {
+      const ey = 56;
+      for (let dy = -4; dy <= 4; dy++) {
+        for (let dx = -7; dx <= 7; dx++) {
+          if ((dx * dx) / 49 + (dy * dy) / 14 <= 1) {
+            setPx(ex + dx, ey + dy, 248, 250, 252);
+          }
+          const d = Math.hypot(dx, dy);
+          if (d <= 3.6) {
+            setPx(ex + dx, ey + dy, 40, 128, 235);
+          }
+          if (d <= 1.5) {
+            setPx(ex + dx, ey + dy, 10, 12, 16);
+          }
+        }
+      }
+    }
+
+    const eyeDet = detectEyesFromRgba(portrait, w, h, { time: 0.1, trackingEnabled: true });
+    expect(eyeDet.detected).toBe(true);
+    expect(eyeDet.leftEye).not.toBeNull();
+    expect(eyeDet.rightEye).not.toBeNull();
+    expect(eyeDet.colorName).toBe('Blue');
+    expect(Math.abs(eyeDet.leftEye!.x * w - 70)).toBeLessThan(6);
+    expect(Math.abs(eyeDet.rightEye!.x * w - 90)).toBeLessThan(6);
+
+    const hairSeg = segmentHairFromRgba(portrait, w, h, { time: 0.1, trackingEnabled: true });
+    expect(hairSeg.detected).toBe(true);
+    expect(hairSeg.colorName).toBe('Brown');
+    // Verify skin protection: center of face cheek/nose (80, 70) must NOT be marked as hair
+    expect(hairSeg.hairMask[70 * w + 80]).toBeLessThan(0.05);
+
+    // 3. Manual correction mode works cleanly even when targeting specific coordinates
+    const manualEyes = detectEyesFromRgba(portrait, w, h, {
+      manualCorrection: true,
+      leftEyeX: 43.75,
+      leftEyeY: 46.67,
+      rightEyeX: 56.25,
+      rightEyeY: 46.67,
+    });
+    expect(manualEyes.detected).toBe(true);
+    expect(manualEyes.usedManual).toBe(true);
+    expect(manualEyes.colorName).toBe('Blue');
+  });
 });
+
 
 

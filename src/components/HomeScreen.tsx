@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Check,
   Compass,
   Copy,
   Crown,
@@ -9,26 +10,38 @@ import {
   FolderOpen,
   HelpCircle,
   Layers,
+  Music,
+  Package,
+  Palette,
   Play,
   Plus,
   Search,
   Settings,
+  ShieldAlert,
   Sparkles,
+  Sticker,
   Trash2,
   Upload,
+  Wand2,
+  X,
 } from 'lucide-react';
 import { PROJECT_TEMPLATES } from '../data/presetsAndTemplates';
 import { INTERACTIVE_TUTORIALS } from '../data/tutorialsData';
 import { createEffectDefaultParams } from '../effects/effectRegistry';
 import { useVexora } from '../state/useVexoraStore';
-import { EffectDefinition, Project } from '../types/vexora';
+import {
+  EffectDefinition,
+  ImportedPackRecord,
+  ImportFolderId,
+  Project,
+} from '../types/vexora';
 import { saveProjectToDb } from '../storage/indexedDb';
 import { createDefaultClip, createDefaultShapeStyle } from '../utils/defaults';
-import { generateId } from '../utils/math';
+import { formatBytes, generateId } from '../utils/math';
 import { EffectsBrowser } from './EffectsBrowser';
 import { VexoraLogo } from './VexoraLogo';
 
-type HomeSection = 'projects' | 'effects' | 'tutorials' | 'support';
+type HomeSection = 'projects' | 'imports' | 'effects' | 'tutorials' | 'support';
 
 export const HomeScreen: React.FC<{
   onOpenNewProject: () => void;
@@ -44,6 +57,14 @@ export const HomeScreen: React.FC<{
     deleteProjectById,
     importFiles,
     importProjectJsonFile,
+    importedPacks,
+    importedAssets,
+    importPackZipFile,
+    importPackFiles,
+    renameImportedPack,
+    deleteImportedPack,
+    deleteImportedAsset,
+    applyImportedAssetToTimeline,
     openSettings,
     recoveryProject,
     restoreRecovery,
@@ -61,9 +82,20 @@ export const HomeScreen: React.FC<{
   const [search, setSearch] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [importsFolder, setImportsFolder] = useState<'ALL' | ImportFolderId>('ALL');
+  const [renamingPackId, setRenamingPackId] = useState<string | null>(null);
+  const [renamePackVal, setRenamePackVal] = useState('');
+  const [aeReportModalPack, setAeReportModalPack] = useState<ImportedPackRecord | null>(null);
 
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const projectInputRef = useRef<HTMLInputElement | null>(null);
+  const packZipInputRef = useRef<HTMLInputElement | null>(null);
+  const aePackInputRef = useRef<HTMLInputElement | null>(null);
+  const assetsPackInputRef = useRef<HTMLInputElement | null>(null);
+  const presetsPackInputRef = useRef<HTMLInputElement | null>(null);
+  const lutPackInputRef = useRef<HTMLInputElement | null>(null);
+  const overlaysPackInputRef = useRef<HTMLInputElement | null>(null);
+  const audioPackInputRef = useRef<HTMLInputElement | null>(null);
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -94,7 +126,10 @@ export const HomeScreen: React.FC<{
     notify(`Started project from "${tpl.name}" template.`, 'success');
   };
 
-  const handleTryEffectFromHome = async (def: EffectDefinition) => {
+  const handleTryEffectFromHome = async (
+    def: EffectDefinition,
+    customParams?: Record<string, number | boolean | string>
+  ) => {
     if (def.isPremium && !ensurePremiumAccess(`Effect: ${def.name}`)) return;
     const prj = await createNewProject({ name: `${def.name} Showcase` });
     const vidTrack = prj.tracks.find((t) => t.type === 'video') || prj.tracks[0];
@@ -112,7 +147,9 @@ export const HomeScreen: React.FC<{
         effectId: def.id,
         name: def.name,
         enabled: true,
-        params: createEffectDefaultParams(def),
+        params: customParams
+          ? { ...createEffectDefaultParams(def), ...customParams }
+          : createEffectDefaultParams(def),
       },
     ];
     const updatedPrj: Project = {
@@ -176,6 +213,112 @@ export const HomeScreen: React.FC<{
           }
         }}
       />
+      <input
+        ref={packZipInputRef}
+        type="file"
+        accept=".zip"
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            const out = await importPackZipFile(f, 'zip');
+            setSection('imports');
+            if (out.pack.aeReport) setAeReportModalPack(out.pack);
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={aePackInputRef}
+        type="file"
+        multiple
+        accept=".zip,.ffx,.aep,.aet,.aex,.jsx,.jsxbin,.cube,.json,video/*,image/*,audio/*,.ttf,.otf,.woff,.woff2"
+        className="hidden"
+        onChange={async (e) => {
+          const files = e.target.files;
+          if (files && files.length > 0) {
+            if (files.length === 1 && files[0].name.toLowerCase().endsWith('.zip')) {
+              const out = await importPackZipFile(files[0], 'after-effects-pack');
+              if (out.pack.aeReport) setAeReportModalPack(out.pack);
+            } else {
+              const out = await importPackFiles(files, undefined, 'after-effects-pack', 'AE Editing Pack');
+              if (out.pack.aeReport) setAeReportModalPack(out.pack);
+            }
+            setSection('imports');
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={assetsPackInputRef}
+        type="file"
+        multiple
+        accept="video/*,image/*,audio/*,.ttf,.otf,.woff,.woff2,.cube,.json"
+        className="hidden"
+        onChange={async (e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            await importPackFiles(e.target.files, undefined, 'assets', 'Imported Assets');
+            setSection('imports');
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={presetsPackInputRef}
+        type="file"
+        multiple
+        accept=".json,.vexorapreset,.ffx,.txt"
+        className="hidden"
+        onChange={async (e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            await importPackFiles(e.target.files, 'PRESETS', 'presets', 'Imported Presets');
+            setSection('imports');
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={lutPackInputRef}
+        type="file"
+        multiple
+        accept=".cube"
+        className="hidden"
+        onChange={async (e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            await importPackFiles(e.target.files, 'LUTS', 'lut', 'Imported LUTs');
+            setSection('imports');
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={overlaysPackInputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*,.png,.gif,.webp,.svg"
+        className="hidden"
+        onChange={async (e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            await importPackFiles(e.target.files, 'OVERLAYS', 'overlays', 'Imported Overlays');
+            setSection('imports');
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={audioPackInputRef}
+        type="file"
+        multiple
+        accept="audio/*,.mp3,.wav,.aac,.m4a,.ogg"
+        className="hidden"
+        onChange={async (e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            await importPackFiles(e.target.files, 'AUDIO', 'audio', 'Imported Audio');
+            setSection('imports');
+            e.target.value = '';
+          }
+        }}
+      />
 
       {/* Top Navigation Bar (Strict 3-zone contract) */}
       <header className="sticky top-0 z-30 flex items-center justify-between gap-4 sm:gap-8 px-4 sm:px-8 py-3.5 border-b border-[var(--vx-border)] bg-[var(--vx-surface)]">
@@ -185,6 +328,7 @@ export const HomeScreen: React.FC<{
           {(
             [
               ['projects', 'Projects'],
+              ['imports', 'My Imports'],
               ['templates', 'Templates'],
               ['effects', 'Effects Library'],
               ['tutorials', 'Tutorials'],
@@ -351,7 +495,304 @@ export const HomeScreen: React.FC<{
           </div>
         </section>
 
+        {/* Home Screen Dedicated IMPORTS Quick Strip */}
+        <section className="rounded-2xl border border-[var(--vx-border)] bg-[var(--vx-surface)] p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-sm sm:text-base font-extrabold tracking-wide uppercase flex items-center gap-2">
+                <Package className="w-4 h-4 text-emerald-400" />
+                <span>IMPORTS · Packs, Shakes, LUTs & Editing Bundles</span>
+              </h2>
+              <p className="text-xs text-[var(--vx-text-muted)]">
+                Import ZIP editing packs, After Effects asset packs, shakes, presets, .cube LUTs, overlays, fonts, and audio directly into VEXORA.
+              </p>
+            </div>
+            <button
+              onClick={() => setSection('imports')}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600 hover:text-white text-xs font-bold whitespace-nowrap"
+            >
+              MY IMPORTS ({importedAssets.length})
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => packZipInputRef.current?.click()}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <Package className="w-3.5 h-3.5" />
+              <span>IMPORT PACK (.ZIP)</span>
+            </button>
+            <button
+              onClick={() => assetsPackInputRef.current?.click()}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-emerald-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5 text-sky-400" />
+              <span>IMPORT ASSETS</span>
+            </button>
+            <button
+              onClick={() => presetsPackInputRef.current?.click()}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-violet-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Wand2 className="w-3.5 h-3.5 text-violet-400" />
+              <span>IMPORT PRESETS</span>
+            </button>
+            <button
+              onClick={() => lutPackInputRef.current?.click()}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-fuchsia-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Palette className="w-3.5 h-3.5 text-fuchsia-400" />
+              <span>IMPORT LUT (.CUBE)</span>
+            </button>
+            <button
+              onClick={() => overlaysPackInputRef.current?.click()}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-teal-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Sticker className="w-3.5 h-3.5 text-teal-400" />
+              <span>IMPORT OVERLAYS</span>
+            </button>
+            <button
+              onClick={() => audioPackInputRef.current?.click()}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface-2)] hover:border-cyan-500 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Music className="w-3.5 h-3.5 text-cyan-400" />
+              <span>IMPORT AUDIO</span>
+            </button>
+            <button
+              onClick={() => aePackInputRef.current?.click()}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span>AFTER EFFECTS PACK IMPORT</span>
+            </button>
+          </div>
+        </section>
+
         {/* Section Content */}
+        {section === 'imports' && (
+          <section className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-bold flex items-center gap-2">
+                  <FolderOpen className="w-5 h-5 text-emerald-400" />
+                  <span>MY IMPORTS Library</span>
+                </h2>
+                <p className="text-xs text-[var(--vx-text-muted)]">
+                  Organized local vault for imported editing packs, shakes, presets, 3D LUTs, overlays, textures, fonts, and audio. Unsafe script files are automatically blocked.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => packZipInputRef.current?.click()}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add ZIP Pack</span>
+                </button>
+                <button
+                  onClick={() => aePackInputRef.current?.click()}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AE Pack</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Imported Packs List */}
+            {importedPacks.length > 0 && (
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--vx-text-muted)]">
+                  Imported Packs ({importedPacks.length})
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {importedPacks.map((pack) => (
+                    <div
+                      key={pack.id}
+                      className="rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface)] p-3 flex flex-col gap-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          {renamingPackId === pack.id ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                if (renamePackVal.trim()) renameImportedPack(pack.id, renamePackVal.trim());
+                                setRenamingPackId(null);
+                              }}
+                              className="flex items-center gap-1"
+                            >
+                              <input
+                                type="text"
+                                value={renamePackVal}
+                                onChange={(e) => setRenamePackVal(e.target.value)}
+                                autoFocus
+                                className="flex-1 min-w-0 px-2 py-0.5 rounded border border-emerald-500 bg-[var(--vx-surface-2)] text-xs"
+                              />
+                              <button type="submit" className="text-emerald-400 p-1">
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                            </form>
+                          ) : (
+                            <div className="font-bold text-sm truncate">{pack.name}</div>
+                          )}
+                          <div className="text-[11px] text-[var(--vx-text-muted)] flex items-center gap-2 mt-0.5">
+                            <span className="uppercase text-emerald-300 font-semibold">{pack.sourceType}</span>
+                            <span>· {pack.assetCount} asset{pack.assetCount === 1 ? '' : 's'}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => {
+                              setRenamingPackId(pack.id);
+                              setRenamePackVal(pack.name);
+                            }}
+                            title="Rename Pack"
+                            className="p-1.5 rounded-lg hover:bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)]"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => deleteImportedPack(pack.id)}
+                            title="Delete Pack & Assets"
+                            className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-400"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {pack.categories.map((cat) => (
+                          <span
+                            key={cat}
+                            className="px-1.5 py-0.5 rounded bg-[var(--vx-surface-2)] border border-[var(--vx-border)] text-[10px] font-semibold text-slate-300"
+                          >
+                            {cat}
+                          </span>
+                        ))}
+                      </div>
+                      {pack.aeReport && (
+                        <button
+                          onClick={() => setAeReportModalPack(pack)}
+                          className="mt-auto py-1.5 px-2.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px] font-semibold flex items-center justify-between"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                            <span>AE Compatibility Report</span>
+                          </span>
+                          <span className="font-mono-num text-[10px]">
+                            {pack.aeReport.importedCount} ok / {pack.aeReport.skippedCount} skipped
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Folder Filter Tabs */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {(['ALL', 'SHAKES', 'PRESETS', 'LUTS', 'OVERLAYS', 'TRANSITIONS', 'TEXTURES', 'AUDIO', 'FONTS', 'ASSETS'] as const).map((folder) => {
+                const count = folder === 'ALL' ? importedAssets.length : importedAssets.filter((a) => a.folder === folder).length;
+                return (
+                  <button
+                    key={folder}
+                    onClick={() => setImportsFolder(folder)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 ${
+                      importsFolder === folder
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-[var(--vx-surface)] border border-[var(--vx-border)] text-[var(--vx-text-muted)] hover:text-white'
+                    }`}
+                  >
+                    {folder} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Imported Assets Grid */}
+            {(() => {
+              const q = search.trim().toLowerCase();
+              const visibleAssets = importedAssets.filter((item) => {
+                if (importsFolder !== 'ALL' && item.folder !== importsFolder) return false;
+                if (!q) return true;
+                return (
+                  item.name.toLowerCase().includes(q) ||
+                  item.folder.toLowerCase().includes(q) ||
+                  (item.description || '').toLowerCase().includes(q)
+                );
+              });
+              if (visibleAssets.length === 0) {
+                return (
+                  <div className="rounded-2xl border border-[var(--vx-border)] bg-[var(--vx-surface)] p-10 text-center space-y-3">
+                    <Package className="w-10 h-10 text-emerald-400 mx-auto" />
+                    <h3 className="font-display text-base font-bold">No Imported Items in {importsFolder}</h3>
+                    <p className="text-xs sm:text-sm text-[var(--vx-text-muted)] max-w-md mx-auto">
+                      Use the IMPORTS strip above to load a .zip editing pack, After Effects pack, shakes, LUTs, overlays, fonts, or audio clips.
+                    </p>
+                  </div>
+                );
+              }
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                  {visibleAssets.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-[var(--vx-border)] bg-[var(--vx-surface)] p-3 flex flex-col gap-2"
+                    >
+                      <div className="relative">
+                        {item.thumbnailUrl ? (
+                          <img
+                            src={item.thumbnailUrl}
+                            alt={item.name}
+                            className="w-full aspect-video rounded-lg object-cover bg-black border border-[var(--vx-border)]"
+                          />
+                        ) : (
+                          <div className="w-full aspect-video rounded-lg bg-[#0d0d16] border border-[var(--vx-border)] flex items-center justify-center">
+                            <Package className="w-6 h-6 text-emerald-400" />
+                          </div>
+                        )}
+                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-bold text-emerald-300">
+                          {item.folder}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs truncate" title={item.name}>
+                          {item.name}
+                        </div>
+                        <div className="text-[10px] text-[var(--vx-text-muted)] truncate">
+                          {item.description || formatBytes(item.size)}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-[var(--vx-border)]">
+                        <button
+                          onClick={async () => {
+                            if (!recentProjects[0]) {
+                              await createNewProject({ name: `${item.name} Edit` });
+                            }
+                            await applyImportedAssetToTimeline(item, item.folder === 'OVERLAYS');
+                            setScreen('editor');
+                          }}
+                          className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
+                        >
+                          Use in Studio
+                        </button>
+                        <button
+                          onClick={() => deleteImportedAsset(item.id)}
+                          title="Delete Imported Asset"
+                          className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-400"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </section>
+        )}
+
         {section === 'projects' && (
           <div className="space-y-8">
             <section>
@@ -507,14 +948,16 @@ export const HomeScreen: React.FC<{
         )}
 
         {section === 'effects' && (
-          <section className="rounded-2xl border border-[var(--vx-border)] bg-[var(--vx-surface)] p-4 sm:p-6 min-h-[600px] flex flex-col">
-            <div className="mb-3">
+          <section className="rounded-2xl border border-[var(--vx-border)] bg-[var(--vx-surface)] overflow-hidden h-[clamp(420px,calc(100dvh-150px),900px)] flex flex-col">
+            <div className="px-4 sm:px-6 pt-4 pb-3 border-b border-[var(--vx-border)] shrink-0">
               <h2 className="font-display text-xl font-bold">VEXORA Effects Library</h2>
               <p className="text-xs text-[var(--vx-text-muted)]">
                 Every thumbnail below is rendered live by its real pixel, distortion, glow, glitch, or 3D algorithm. Hover animated effects to preview motion.
               </p>
             </div>
-            <EffectsBrowser onApplyEffect={handleTryEffectFromHome} />
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <EffectsBrowser onApplyEffect={handleTryEffectFromHome} />
+            </div>
           </section>
         )}
 
@@ -631,14 +1074,15 @@ export const HomeScreen: React.FC<{
       </main>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--vx-border)] bg-[var(--vx-surface)]/95 backdrop-blur-md grid grid-cols-5 h-16">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--vx-border)] bg-[var(--vx-surface)]/95 backdrop-blur-md grid grid-cols-6 h-16">
         {(
           [
-            ['projects', 'Projects', <Layers key="l" className="w-5 h-5" />],
-            ['templates', 'Templates', <Film key="f" className="w-5 h-5" />],
-            ['effects', 'Effects', <Sparkles key="s" className="w-5 h-5" />],
-            ['tutorials', 'Learn', <BookOpen key="b" className="w-5 h-5" />],
-            ['support', 'Help', <HelpCircle key="h" className="w-5 h-5" />],
+            ['projects', 'Projects', <Layers key="l" className="w-4 h-4" />],
+            ['imports', 'Imports', <Package key="p" className="w-4 h-4" />],
+            ['templates', 'Templates', <Film key="f" className="w-4 h-4" />],
+            ['effects', 'Effects', <Sparkles key="s" className="w-4 h-4" />],
+            ['tutorials', 'Learn', <BookOpen key="b" className="w-4 h-4" />],
+            ['support', 'Help', <HelpCircle key="h" className="w-4 h-4" />],
           ] as const
         ).map(([id, label, icon]) => (
           <button
@@ -659,6 +1103,77 @@ export const HomeScreen: React.FC<{
           </button>
         ))}
       </nav>
+
+      {/* After Effects Pack Compatibility Report Modal */}
+      {aeReportModalPack && aeReportModalPack.aeReport && (
+        <div className="fixed inset-0 z-[150] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-amber-500/40 bg-[var(--vx-surface)] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold uppercase text-amber-400 flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4" />
+                  <span>After Effects Compatibility Report</span>
+                </div>
+                <h3 className="font-display text-lg font-extrabold mt-0.5">{aeReportModalPack.name}</h3>
+              </div>
+              <button
+                onClick={() => setAeReportModalPack(null)}
+                className="p-1.5 rounded-lg hover:bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35">
+                <div className="text-[10px] text-emerald-300 font-semibold">Safely Imported Assets</div>
+                <div className="text-lg font-mono-num font-bold text-white">{aeReportModalPack.aeReport.importedCount}</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/35">
+                <div className="text-[10px] text-amber-300 font-semibold">Skipped / Blocked Files</div>
+                <div className="text-lg font-mono-num font-bold text-white">{aeReportModalPack.aeReport.skippedCount}</div>
+              </div>
+            </div>
+
+            {aeReportModalPack.aeReport.detectedAeFiles.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-xs font-bold text-amber-300">Detected Binary AE Project/Plugin Files (Skipped)</div>
+                <div className="max-h-24 overflow-y-auto rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface-2)] p-2 text-[11px] font-mono-num text-[var(--vx-text-muted)] space-y-0.5">
+                  {aeReportModalPack.aeReport.detectedAeFiles.map((f) => (
+                    <div key={f} className="truncate">{f}</div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {aeReportModalPack.aeReport.blockedScripts.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-xs font-bold text-rose-400">Blocked Scripts & Binaries (Security Policy)</div>
+                <div className="max-h-24 overflow-y-auto rounded-lg border border-rose-500/30 bg-rose-950/20 p-2 text-[11px] font-mono-num text-rose-300 space-y-0.5">
+                  {aeReportModalPack.aeReport.blockedScripts.map((f) => (
+                    <div key={f} className="truncate">{f}</div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <ul className="space-y-1 text-xs text-[var(--vx-text-muted)] list-disc list-inside leading-relaxed">
+              {aeReportModalPack.aeReport.notes.map((n, i) => (
+                <li key={i}>{n}</li>
+              ))}
+            </ul>
+
+            <div className="flex justify-end">
+              <button
+                onClick={() => setAeReportModalPack(null)}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-xs font-bold"
+              >
+                View Imported Assets in MY IMPORTS
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -56,12 +56,23 @@ export const TutorialOverlay: React.FC = () => {
             name: 'Practice Sample Layer',
             kind: 'shape',
             startTime: 0,
-            duration: 6,
+            duration: 4,
             shapeStyle: createDefaultShapeStyle('star'),
+          });
+          const secondClip = createDefaultClip({
+            trackId: vidTrack.id,
+            name: 'Practice Layer 2',
+            kind: 'shape',
+            startTime: 4,
+            duration: 4,
+            shapeStyle: {
+              ...createDefaultShapeStyle('rectangle'),
+              fillColor: '#38bdf8',
+            },
           });
           const populated = await saveProjectToDb({
             ...fresh,
-            clips: [demoClip],
+            clips: tutorial.id === 'how-to-compound-clips' ? [demoClip, secondClip] : [demoClip],
             updatedAt: Date.now(),
           });
           await openExistingProject(populated);

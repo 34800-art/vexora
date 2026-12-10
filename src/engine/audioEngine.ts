@@ -212,29 +212,91 @@ export function computeClipAudioGainAtTime(clip: Clip, localTime: number, trackM
  * Measures active audio amplitude at a timeline timestamp directly from decoded AudioBuffers
  * so Audio-Reactive effects & Audio Ducking sidechain work deterministically!
  */
+interface FlattenedAudioEntry {
+  clip: Clip;
+  trackMuted: boolean;
+}
+
+function flattenAudioEntries(
+  clips: Clip[],
+  tracks: Track[],
+  timeOffset = 0,
+  speedMult = 1,
+  parentGain = 1,
+  onlyTrackId?: string
+): FlattenedAudioEntry[] {
+  const anySolo = tracks.some((t) => t.solo);
+  const out: FlattenedAudioEntry[] = [];
+
+  for (const clip of clips) {
+    const track = tracks.find((t) => t.id === clip.trackId);
+    if (!track) continue;
+    if (onlyTrackId && onlyTrackId !== 'all' && clip.trackId !== onlyTrackId) continue;
+    if (!onlyTrackId && anySolo && !track.solo) continue;
+    if (track.muted || clip.audio.muted || clip.hidden) continue;
+
+    if (clip.kind === 'compound' && clip.compoundData) {
+      const cSpd = clamp(clip.speed || 1, 0.1, 8);
+      const nested = flattenAudioEntries(
+        clip.compoundData.clips,
+        clip.compoundData.tracks,
+        timeOffset + clip.startTime,
+        speedMult * cSpd,
+        parentGain * (clip.audio.volume ?? 1)
+      );
+      for (const n of nested) {
+        const clampedStart = Math.max(timeOffset + clip.startTime, n.clip.startTime);
+        const maxEnd = timeOffset + clip.startTime + clip.duration;
+        const clampedEnd = Math.min(maxEnd, n.clip.startTime + n.clip.duration);
+        if (clampedEnd > clampedStart + 0.01) {
+          out.push({
+            clip: {
+              ...n.clip,
+              startTime: clampedStart,
+              duration: clampedEnd - clampedStart,
+            },
+            trackMuted: n.trackMuted,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (!clip.mediaId) continue;
+    out.push({
+      clip: {
+        ...clip,
+        startTime: timeOffset + (clip.startTime / speedMult),
+        duration: clip.duration / speedMult,
+        audio: {
+          ...clip.audio,
+          volume: (clip.audio.volume ?? 1) * parentGain,
+          speed: (clip.audio.speed || 1) * speedMult,
+        },
+      },
+      trackMuted: track.muted,
+    });
+  }
+  return out;
+}
+
 export function sampleProjectAudioEnergy(
   clips: Clip[],
   tracks: Track[],
   time: number,
   options?: { excludeClipId?: string; onlyTrackId?: string }
 ): number {
-  const anySolo = tracks.some((t) => t.solo);
+  const entries = flattenAudioEntries(clips, tracks, 0, 1, 1, options?.onlyTrackId);
   let energy = 0;
-  for (const clip of clips) {
+  for (const { clip, trackMuted } of entries) {
     if (!clip.mediaId) continue;
     if (options?.excludeClipId && clip.id === options.excludeClipId) continue;
-    if (options?.onlyTrackId && options.onlyTrackId !== 'all' && clip.trackId !== options.onlyTrackId) continue;
-
-    const track = tracks.find((t) => t.id === clip.trackId);
-    if (!track) continue;
-    if (!options?.onlyTrackId && anySolo && !track.solo) continue;
-    if (track.muted || clip.audio.muted) continue;
     if (time < clip.startTime || time > clip.startTime + clip.duration) continue;
 
     const buf = decodedBufferCache.get(clip.mediaId);
     if (!buf) continue;
     const localTime = time - clip.startTime;
-    const gain = computeClipAudioGainAtTime(clip, localTime, track.muted);
+    const gain = computeClipAudioGainAtTime(clip, localTime, trackMuted);
     if (gain <= 0.001) continue;
 
     const pitchTotalSt = (clip.audio.pitchSemitones || 0) + (clip.audio.pitchCents || 0) / 100;
@@ -573,16 +635,11 @@ export class LiveAudioPlayer {
     this.masterGain.connect(ctx.destination);
     this.isPlaying = true;
 
-    const anySolo = tracks.some((t) => t.solo);
+    const flatEntries = flattenAudioEntries(clips, tracks);
     const now = ctx.currentTime;
 
-    for (const clip of clips) {
+    for (const { clip } of flatEntries) {
       if (!clip.mediaId) continue;
-      const track = tracks.find((t) => t.id === clip.trackId);
-      if (!track) continue;
-      if (anySolo && !track.solo) continue;
-      if (track.muted || clip.audio.muted || clip.hidden) continue;
-
       const clipEnd = clip.startTime + clip.duration;
       if (clipEnd <= startTime) continue;
 
@@ -671,14 +728,10 @@ export async function renderOfflineAudioMix(
   sampleRate: number
 ): Promise<AudioBuffer | null> {
   if (typeof OfflineAudioContext === 'undefined' || totalDuration <= 0.05) return null;
-  const anySolo = tracks.some((t) => t.solo);
-  const audioClips = clips.filter((c) => {
-    if (!c.mediaId) return false;
-    const t = tracks.find((tr) => tr.id === c.trackId);
-    if (!t) return false;
-    if (anySolo && !t.solo) return false;
-    return !t.muted && !c.audio.muted && !c.hidden && decodedBufferCache.has(c.mediaId);
-  });
+  const flatEntries = flattenAudioEntries(clips, tracks);
+  const audioClips = flatEntries
+    .map((e) => e.clip)
+    .filter((c) => Boolean(c.mediaId && decodedBufferCache.has(c.mediaId)));
 
   if (audioClips.length === 0) return null;
 

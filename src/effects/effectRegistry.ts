@@ -102,46 +102,86 @@ const QUALITY_OPTS = [
   { label: 'Fast', value: 'fast' },
 ];
 
-export const EFFECT_CATEGORIES: ('All Effects' | 'Free Effects' | 'Favorites' | EffectStyleTag | EffectCategory)[] = [
+export const EFFECT_CATEGORIES: ('All Effects' | 'FREE EFFECTS' | 'Favorites' | EffectStyleTag | EffectCategory)[] = [
   'All Effects',
-  'Free Effects',
+  'FREE EFFECTS',
   'Favorites',
+  'BLUR',
+  'DISTORTION',
+  'LIGHTING',
+  'COLOR',
+  'STYLIZATION',
+  'MOTION',
+  'GLITCH',
+  'TEXT EFFECTS',
+  'SHADOWS AND GLOW',
+  'SHARPENING',
+  'NOISE AND TEXTURE',
+  'MASKING',
+  'COMPOSITING',
+  'CHROMATIC EFFECTS',
+  'CAMERA EFFECTS',
+  'ATMOSPHERIC EFFECTS',
+  'GEOMETRIC EFFECTS',
+  'AUDIO REACTIVE EFFECTS',
+  'CUSTOM EFFECTS',
   'Free Studio FX',
   'After Effects Style',
   'CapCut Style',
   'Alight Motion Style',
-  'Blur',
-  'Shake',
-  'Motion',
-  'Glitch',
-  'Distortion',
-  '3D Effects',
-  'Color Correction',
-  'Color Grading',
-  'Lighting',
-  'Environment',
-  'Glow',
-  'Lens Effects',
-  'Retro',
-  'VHS',
-  'RGB',
-  'Film',
-  'Noise',
-  'Texture',
-  'Outline',
-  'Text & Graphics',
-  'Compositing',
-  'Stylize',
-  'Artistic',
-  'Keying',
-  'Masking',
-  'Generate',
-  'Particles',
-  'Time Effects',
-  'Audio Reactive',
-  'Cinematic',
-  'Transitions and Movement',
 ];
+
+const SHARPEN_IDS = new Set(['sharpen', 'sharpen-details', 'unsharp-mask']);
+const CHROMATIC_IDS = new Set(['rgb-split', 'chromatic-aberration', 'color-channel-shift', 'rgb-wave', 'rgb-offset', 'rgb-shift', 'chroma-delay', 'color-bleed']);
+const GEOMETRIC_IDS = new Set(['kaleidoscope', 'mirror-distortion', 'stretch', 'skew', 'corner-pin', 'perspective-warp', 'polar-coordinates', 'crop-effect', 'grid', 'checkerboard']);
+
+export function matchesEffectCategory(eff: EffectDefinition, category: string): boolean {
+  if (category === 'All Effects' || category === 'FREE EFFECTS') return true;
+  if (eff.category === category || eff.styleTags.includes(category as EffectStyleTag)) return true;
+
+  switch (category) {
+    case 'BLUR':
+      return eff.category === 'Blur';
+    case 'DISTORTION':
+      return eff.category === 'Distortion';
+    case 'LIGHTING':
+      return eff.category === 'Lighting' || eff.category === 'Environment';
+    case 'COLOR':
+      return eff.category === 'Color Correction' || eff.category === 'Color Grading';
+    case 'STYLIZATION':
+      return eff.category === 'Stylize' || eff.category === 'Artistic' || eff.category === 'Retro' || eff.category === 'Film';
+    case 'MOTION':
+      return eff.category === 'Motion' || eff.category === 'Shake' || eff.category === 'Time Effects' || eff.category === 'Transitions and Movement';
+    case 'GLITCH':
+      return eff.category === 'Glitch' || eff.category === 'VHS' || eff.category === 'RGB';
+    case 'TEXT EFFECTS':
+      return eff.category === 'Text & Graphics' || eff.category === 'Outline';
+    case 'SHADOWS AND GLOW':
+      return eff.category === 'Glow' || eff.id.includes('shadow') || eff.id.includes('glow');
+    case 'SHARPENING':
+      return SHARPEN_IDS.has(eff.id);
+    case 'NOISE AND TEXTURE':
+      return eff.category === 'Noise' || eff.category === 'Texture';
+    case 'MASKING':
+      return eff.category === 'Masking' || eff.category === 'Keying';
+    case 'COMPOSITING':
+      return eff.category === 'Compositing' || eff.category === 'Generate';
+    case 'CHROMATIC EFFECTS':
+      return eff.category === 'RGB' || CHROMATIC_IDS.has(eff.id);
+    case 'CAMERA EFFECTS':
+      return eff.category === 'Lens Effects' || eff.category === 'Cinematic' || eff.category === '3D Effects' || eff.id.includes('camera');
+    case 'ATMOSPHERIC EFFECTS':
+      return eff.category === 'Environment' || eff.category === 'Particles';
+    case 'GEOMETRIC EFFECTS':
+      return GEOMETRIC_IDS.has(eff.id);
+    case 'AUDIO REACTIVE EFFECTS':
+      return eff.category === 'Audio Reactive';
+    case 'CUSTOM EFFECTS':
+      return eff.id.startsWith('custom-') || eff.category === 'CUSTOM EFFECTS';
+    default:
+      return false;
+  }
+}
 
 function def(
   id: string,
@@ -151,9 +191,9 @@ function def(
   params: EffectParameterSchema[],
   styleTags: EffectStyleTag[] = ['After Effects Style'],
   animatedPreview = false,
-  isPremium = true
+  isPremium = false
 ): EffectDefinition {
-  return { id, name, category, description, params, styleTags, animatedPreview, isPremium };
+  return { id, name, category, description, params, styleTags, animatedPreview, isPremium: Boolean(isPremium) };
 }
 
 export const EFFECT_CATALOG: EffectDefinition[] = [
@@ -3548,6 +3588,579 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
     ],
     ['Free Studio FX', 'Compositing', '3D Effects'],
     false,
+    false
+  ),
+
+  // ================= COMPLETE FREE EFFECTS LIBRARY (3B-3K) =================
+  // 3B. BLUR
+  def('smart-blur', 'Smart Blur', 'BLUR', 'Smooths flat surfaces while preserving sharp edges using threshold-gated convolution.', [
+    P.num('radius', 'Blur Radius', 5, 1, 14, 1, 'Spatial radius of smart edge-preserving smoothing.', 'px'),
+    P.num('threshold', 'Edge Threshold', 28, 5, 90, 1, 'Maximum tonal difference averaged together.'),
+  ], ['After Effects Style']),
+  def('channel-blur', 'Channel Blur', 'BLUR', 'Independently blurs red, green, blue, or alpha channels for chromatic softening.', [
+    P.select('channel', 'Channel', 'red', [
+      { label: 'Red Channel', value: 'red' },
+      { label: 'Green Channel', value: 'green' },
+      { label: 'Blue Channel', value: 'blue' },
+      { label: 'Alpha Channel', value: 'alpha' },
+      { label: 'All Channels', value: 'all' },
+    ], 'Select which RGBA channel receives blur.'),
+    P.num('radius', 'Blur Radius', 12, 0, 60, 1, 'Channel blur spread radius.', 'px'),
+  ], ['After Effects Style']),
+  def('depth-blur', 'Depth Blur', 'BLUR', 'Applies vertical camera depth falloff away from an adjustable focal plane.', [
+    P.num('radius', 'Blur Radius', 18, 0, 60, 1, 'Out-of-focus blur intensity.', 'px'),
+    P.num('focalPlane', 'Focal Plane Y', 50, 0, 100, 1, 'Vertical height kept in crisp focus.', '%'),
+    P.num('intensity', 'Mix', 85, 0, 100, 1, 'Strength of depth blur blending.', '%'),
+  ], ['CapCut Style']),
+  def('compound-blur', 'Compound Blur', 'BLUR', 'Modulates blur strength pixel-by-pixel using frame luminance weights.', [
+    P.num('radius', 'Max Blur', 16, 0, 60, 1, 'Peak blur radius applied to bright or dark areas.', 'px'),
+    P.num('intensity', 'Intensity', 80, 0, 100, 1, 'Blur weight multiplier.', '%'),
+    P.bool('invertMap', 'Invert Luminance Map', false, 'Blur bright areas instead of shadows.'),
+  ], ['After Effects Style']),
+  def('vector-blur', 'Vector Blur', 'BLUR', 'Generates directional motion streaks aligned to an arbitrary vector angle.', [
+    P.num('length', 'Vector Length', 20, 0, 80, 1, 'Directional blur trail length.', 'px'),
+    P.num('angle', 'Vector Angle', 35, -180, 180, 1, 'Orientation of directional streaks.', '°'),
+  ], ['Alight Motion Style']),
+  def('micro-blur', 'Micro Blur', 'BLUR', 'Ultra-subtle anti-aliasing blur that softens harsh digital sharpness.', [
+    P.num('radius', 'Micro Radius', 2.2, 0.3, 6, 0.1, 'Subtle optical softness.', 'px'),
+  ], ['Free Studio FX']),
+  def('glow-blur', 'Glow Blur', 'BLUR', 'Combines optical softening with luminous additive screen glow.', [
+    P.num('radius', 'Glow Blur Radius', 18, 2, 60, 1, 'Halo diffusion radius.', 'px'),
+    P.num('intensity', 'Luminance Mix', 70, 0, 100, 1, 'Screen blend strength.', '%'),
+  ], ['CapCut Style']),
+  def('cross-blur', 'Cross Blur', 'BLUR', 'Applies simultaneous horizontal and vertical streak trails for anamorphic bloom.', [
+    P.num('length', 'Streak Length', 16, 0, 60, 1, 'Horizontal + vertical streak reach.', 'px'),
+  ], ['After Effects Style']),
+  def('trail-blur', 'Trail Blur', 'BLUR', 'Smears directional trailing copies behind the current motion vector.', [
+    P.num('length', 'Trail Distance', 24, 0, 80, 1, 'Trailing smear distance.', 'px'),
+    P.num('angle', 'Direction', 180, -180, 180, 1, 'Direction of trailing decay.', '°'),
+  ], ['Alight Motion Style']),
+  def('iris-blur', 'Iris Blur', 'BLUR', 'Keeps a circular subject sharp while smoothly defocusing outer surroundings.', [
+    P.num('centerX', 'Focus X', 50, 0, 100, 1, 'Horizontal center of iris.', '%'),
+    P.num('centerY', 'Focus Y', 50, 0, 100, 1, 'Vertical center of iris.', '%'),
+    P.num('focusRadius', 'Clear Radius', 32, 5, 80, 1, 'Sharp circular focal region size.', '%'),
+    P.num('radius', 'Outer Blur', 20, 1, 60, 1, 'Defocus radius outside the iris.', 'px'),
+  ], ['CapCut Style']),
+  def('hexagonal-blur', 'Hexagonal Blur', 'BLUR', 'Mimics 6-blade vintage cinema lens aperture bokeh facets.', [
+    P.num('radius', 'Aperture Radius', 8, 1, 30, 0.5, 'Hexagonal sampling ring radius.', 'px'),
+  ], ['After Effects Style']),
+  def('soft-focus-blur', 'Soft Focus Blur', 'BLUR', 'Overlays dreamy diffused optics over crisp detail like Pro-Mist glass.', [
+    P.num('radius', 'Diffusion', 16, 1, 50, 1, 'Soft optical bloom radius.', 'px'),
+    P.num('intensity', 'Mix', 65, 0, 100, 1, 'Diffusion blend amount.', '%'),
+  ], ['Cinematic']),
+
+  // 3C. DISTORTION
+  def('polar-coordinates', 'Polar Coordinates', 'DISTORTION', 'Converts rectangular pixel coordinates into radial polar rings or vice versa.', [
+    P.select('mode', 'Conversion', 'rect-to-polar', [
+      { label: 'Rect to Polar', value: 'rect-to-polar' },
+      { label: 'Polar to Rect', value: 'polar-to-rect' },
+    ], 'Coordinate projection direction.'),
+    P.num('amount', 'Interpolation', 85, 0, 100, 1, 'Blend between cartesian and polar coordinates.', '%'),
+  ], ['After Effects Style']),
+  def('bezier-warp', 'Bezier Warp', 'DISTORTION', 'Bends frame boundaries smoothly along curved Bezier arcs.', [
+    P.num('bend', 'Curve Bend', 35, -100, 100, 1, 'Curvature amount applied across image edges.', '%'),
+  ], ['After Effects Style']),
+  def('optics-compensation', 'Optics Compensation', 'DISTORTION', 'Adds or corrects wide-angle lens barrel distortion across FOV.', [
+    P.num('fov', 'Field of View', 65, 0, 150, 1, 'Optical barrel or pincushion strength.', '%'),
+    P.bool('reverse', 'Reverse Lens Distortion', false, 'Switches between pincushion and barrel optics.'),
+  ], ['After Effects Style']),
+
+  // 3D. LIGHTING
+  def('glare', 'Glare', 'LIGHTING', 'Extracts high-luminance highlights and scatters crisp optical glare.', [
+    P.num('intensity', 'Glare Intensity', 75, 0, 100, 1, 'Optical highlight scatter mix.', '%'),
+  ], ['Cinematic']),
+  def('anamorphic-flare', 'Anamorphic Flare', 'LIGHTING', 'Projects classic horizontal sci-fi cinema lens streak flares.', [
+    P.num('centerX', 'Source X', 50, 0, 100, 1, 'Horizontal flare position.', '%'),
+    P.num('centerY', 'Source Y', 38, 0, 100, 1, 'Vertical flare position.', '%'),
+    P.num('width', 'Streak Span', 90, 20, 150, 1, 'Horizontal streak reach.', '%'),
+    P.num('intensity', 'Brightness', 80, 0, 100, 1, 'Flare opacity.', '%'),
+    P.color('color', 'Streak Tint', '#60a5fa', 'Anamorphic lens coating color.'),
+  ], ['Cinematic']),
+  def('fog-glow', 'Fog Glow', 'LIGHTING', 'Envelops bright surfaces in dense atmospheric haze diffusion.', [
+    P.num('intensity', 'Haze Glow', 70, 0, 100, 1, 'Fog diffusion opacity.', '%'),
+  ], ['Lighting']),
+  def('atmosphere-light', 'Atmosphere Light', 'LIGHTING', 'Casts warm overhead atmospheric ambient wash across the frame.', [
+    P.num('intensity', 'Wash Intensity', 65, 0, 100, 1, 'Ambient light mix.', '%'),
+    P.color('color', 'Ambient Tint', '#fde68a', 'Atmospheric glow color.'),
+  ], ['Lighting']),
+  def('sunbeams', 'Sunbeams', 'LIGHTING', 'Radiates diagonal golden-hour shafts of sunlight across the scene.', [
+    P.num('centerX', 'Sun X', 30, 0, 100, 1, 'Horizontal sun origin.', '%'),
+    P.num('centerY', 'Sun Y', 12, 0, 100, 1, 'Vertical sun origin.', '%'),
+    P.num('intensity', 'Beam Intensity', 75, 0, 100, 1, 'Sunbeam visibility.', '%'),
+    P.color('color', 'Sun Color', '#fde68a', 'Tint of directional sunbeams.'),
+  ], ['Lighting']),
+  def('sparkle-light', 'Sparkle Light', 'LIGHTING', 'Detects peak highlights and stamps crisp four-point star glints.', [
+    P.num('threshold', 'Threshold', 200, 120, 250, 1, 'Minimum brightness needed for sparkles.'),
+    P.num('intensity', 'Sparkle Opacity', 80, 0, 100, 1, 'Star glint intensity.', '%'),
+  ], ['CapCut Style']),
+  def('specular-highlights', 'Specular Highlights', 'LIGHTING', 'Enhances glossy metallic and skin reflections cleanly.', [
+    P.num('intensity', 'Highlight Boost', 65, 0, 100, 1, 'Specular shine level.', '%'),
+  ], ['Lighting']),
+  def('drop-shadow-light', 'Drop Shadow Vignette', 'LIGHTING', 'Creates soft moody lighting falloff around perimeter edges.', [
+    P.num('intensity', 'Edge Falloff', 65, 0, 100, 1, 'Darkness of edge light falloff.', '%'),
+  ], ['Lighting']),
+
+  // 3E. COLOR
+  def('color-wheels-lift-gamma-gain', 'Color Wheels (LGG)', 'COLOR', 'Three-way Lift, Gamma, and Gain color wheels control for cinema grading.', [
+    P.num('liftR', 'Lift Red', 0, -50, 50, 1, 'Shadow red offset.'),
+    P.num('liftG', 'Lift Green', 0, -50, 50, 1, 'Shadow green offset.'),
+    P.num('liftB', 'Lift Blue', 0, -50, 50, 1, 'Shadow blue offset.'),
+    P.num('gamma', 'Midtone Gamma', 0, -50, 50, 1, 'Midtone exposure curve.'),
+    P.num('gain', 'Highlight Gain', 0, -50, 50, 1, 'Highlight luminance multiplier.'),
+  ], ['After Effects Style']),
+  def('gradient-map', 'Gradient Map', 'COLOR', 'Maps frame luminance directly between custom shadow and highlight colors.', [
+    P.color('color', 'Shadow Color', '#7c3aed', 'Color mapped to dark tones.'),
+    P.color('highlightColor', 'Highlight Color', '#fbbf24', 'Color mapped to bright tones.'),
+    P.num('intensity', 'Blend', 85, 0, 100, 1, 'Gradient map opacity.', '%'),
+  ], ['After Effects Style']),
+  def('colorize', 'Colorize', 'COLOR', 'Tints monochrome luminance cleanly using a single hue color.', [
+    P.color('color', 'Colorize Hue', '#8b5cf6', 'Target monochrome color tint.'),
+    P.num('intensity', 'Strength', 80, 0, 100, 1, 'Colorize blend factor.', '%'),
+  ], ['CapCut Style']),
+  def('tint-effect', 'Tint Wash', 'COLOR', 'Applies stylistic color wash across shadows and midtones.', [
+    P.color('color', 'Tint Color', '#38bdf8', 'Target tint color.'),
+    P.num('intensity', 'Amount', 60, 0, 100, 1, 'Tint mix percentage.', '%'),
+  ], ['Free Studio FX']),
+  def('noir-look', 'Noir Look', 'COLOR', 'High-contrast silver-gelatin film noir monochrome look.', [
+    P.num('intensity', 'Drama Contrast', 75, 0, 100, 1, 'Shadow punch and midtone contrast.', '%'),
+  ], ['Cinematic']),
+  def('warm-look', 'Warm Look', 'COLOR', 'Infuses golden warmth and lifted red-amber midtones.', [
+    P.num('intensity', 'Warmth', 70, 0, 100, 1, 'Warm grading mix.', '%'),
+  ], ['CapCut Style']),
+  def('cool-look', 'Cool Look', 'COLOR', 'Shifts scene mood toward crisp arctic cyan and steel blues.', [
+    P.num('intensity', 'Coolness', 70, 0, 100, 1, 'Cool grading mix.', '%'),
+  ], ['CapCut Style']),
+  def('matte-look', 'Matte Look', 'COLOR', 'Lifts deep blacks and softens highlights for pastel editorial film tone.', [
+    P.num('intensity', 'Matte Lift', 75, 0, 100, 1, 'Black point lift intensity.', '%'),
+  ], ['Cinematic']),
+  def('high-contrast', 'High Contrast', 'COLOR', 'Punches tonal separation between highlights and deep shadows.', [
+    P.num('intensity', 'Contrast Boost', 65, 0, 100, 1, 'S-curve contrast punch.', '%'),
+  ], ['Free Studio FX']),
+  def('soft-contrast', 'Soft Contrast', 'COLOR', 'Gently compresses harsh contrast for balanced skin tones.', [
+    P.num('intensity', 'Soften', 60, 0, 100, 1, 'Contrast compression strength.', '%'),
+  ], ['Free Studio FX']),
+  def('gamma-adjust', 'Gamma Adjust', 'COLOR', 'Precision power-law midtone gamma curve adjustment.', [
+    P.num('gamma', 'Gamma', 1.2, 0.3, 3.0, 0.05, 'Midtone brightness curve exponent.'),
+  ], ['After Effects Style']),
+  def('gain-adjust', 'Gain Adjust', 'COLOR', 'Linear highlight multiplier control.', [
+    P.num('gain', 'Gain Multiplier', 1.2, 0.2, 2.5, 0.05, 'Scales linear RGB highlights.'),
+  ], ['After Effects Style']),
+  def('offset-adjust', 'Offset Adjust', 'COLOR', 'Uniformly shifts all black, mid, and white luminance values.', [
+    P.num('offset', 'RGB Offset', 18, -100, 100, 1, 'Uniform tonal offset across all channels.'),
+  ], ['After Effects Style']),
+  def('despill', 'Despill', 'COLOR', 'Neutralizes green or blue spill light from studio backdrops.', [
+    P.select('spillColor', 'Spill Target', 'green', [
+      { label: 'Green Screen Spill', value: 'green' },
+      { label: 'Blue Screen Spill', value: 'blue' },
+    ], 'Dominant screen spill color to suppress.'),
+    P.num('intensity', 'Suppression', 75, 0, 100, 1, 'Despill clamp intensity.', '%'),
+  ], ['After Effects Style']),
+  def('spill-suppressor', 'Spill Suppressor', 'COLOR', 'Balanced chroma spill clamp keeping neutral highlights intact.', [
+    P.select('spillColor', 'Screen Hue', 'green', [
+      { label: 'Green', value: 'green' },
+      { label: 'Blue', value: 'blue' },
+    ], 'Spill hue channel.'),
+    P.num('intensity', 'Amount', 80, 0, 100, 1, 'Spill removal strength.', '%'),
+  ], ['After Effects Style']),
+  def('auto-color', 'Auto Color', 'COLOR', 'Automatically balances white point and dynamic tonal span.', [
+    P.num('intensity', 'Auto Mix', 80, 0, 100, 1, 'Blend amount of automatic normalization.', '%'),
+  ], ['CapCut Style']),
+  def('auto-contrast', 'Auto Contrast', 'COLOR', 'Stretches luminance histogram automatically across full 0–255 range.', [
+    P.num('intensity', 'Contrast Mix', 80, 0, 100, 1, 'Blend amount of auto contrast.', '%'),
+  ], ['CapCut Style']),
+
+  // 3F. STYLIZATION
+  def('charcoal', 'Charcoal', 'STYLIZATION', 'Rough charcoal drawing look with stark edges and dense shadows.', [
+    P.num('intensity', 'Stroke Strength', 80, 0, 100, 1, 'Charcoal edge darkness.', '%'),
+  ], ['Artistic']),
+  def('ascii-art', 'ASCII Art', 'STYLIZATION', 'Reconstructs luminance detail out of live monospace ASCII glyphs.', [
+    P.num('cellSize', 'Character Size', 8, 5, 18, 1, 'Font grid size per character.', 'px'),
+  ], ['Free Studio FX']),
+  def('dotted-screen', 'Dotted Screen', 'STYLIZATION', 'Renders image intensity as crisp spaced halftone matrix circles.', [
+    P.num('dotSize', 'Dot Spacing', 7, 5, 18, 1, 'Circle grid resolution.', 'px'),
+  ], ['Artistic']),
+  def('engraving', 'Engraving', 'STYLIZATION', 'Classic bank-note diagonal cross-hatched intaglio print style.', [
+    P.num('intensity', 'Hatch Depth', 80, 0, 100, 1, 'Line contrast weight.', '%'),
+  ], ['Artistic']),
+  def('find-edges', 'Find Edges', 'STYLIZATION', 'Isolates crisp high-frequency luminance contours on dark canvas.', [
+    P.num('intensity', 'Edge Gain', 85, 0, 100, 1, 'Edge amplification.', '%'),
+  ], ['After Effects Style']),
+  def('contour', 'Contour', 'STYLIZATION', 'Draws topographic elevation lines over posterized tonal bands.', [
+    P.num('intensity', 'Line Contrast', 80, 0, 100, 1, 'Contour crispness.', '%'),
+  ], ['Artistic']),
+  def('night-vision', 'Night Vision', 'STYLIZATION', 'Tactical phosphor green amplified optics with sensor noise.', [
+    P.num('intensity', 'Gain', 85, 0, 100, 1, 'Amplification level.', '%'),
+  ], ['CapCut Style'], true),
+  def('xray', 'X-Ray', 'STYLIZATION', 'Inverted cyan-blue clinical radiograph transparency filter.', [
+    P.num('intensity', 'Exposure', 90, 0, 100, 1, 'Radiograph inversion strength.', '%'),
+  ], ['Free Studio FX']),
+  def('game-boy', 'Game Boy', 'STYLIZATION', 'Quantizes imagery strictly into 4 iconic 8-bit olive LCD shades.', [
+    P.num('intensity', 'Palette Mix', 100, 0, 100, 1, '8-bit olive palette strength.', '%'),
+  ], ['Retro']),
+  def('retro-monitor', 'Retro Monitor', 'STYLIZATION', 'Amber/phosphor horizontal CRT aperture mask.', [
+    P.num('intensity', 'Scanline Depth', 75, 0, 100, 1, 'CRT phosphor line depth.', '%'),
+  ], ['Retro']),
+  def('hologram', 'Hologram', 'STYLIZATION', 'Futuristic cyan wireframe scanline projection pulse.', [
+    P.num('intensity', 'Hologram Mix', 85, 0, 100, 1, 'Cyan holographic mix.', '%'),
+  ], ['After Effects Style'], true),
+
+  // 3G. MOTION
+  def('position-wiggle', 'Position Wiggle', 'MOTION', 'Smooth continuous Perlin drift on X and Y transform coordinates.', [
+    P.num('frequency', 'Wiggle Freq', 2.4, 0.2, 12, 0.1, 'Cycles per second.', 'Hz'),
+    P.num('amplitude', 'Distance', 24, 2, 120, 1, 'Maximum pixel drift.', 'px'),
+    P.num('seed', 'Random Seed', 11, 1, 999, 1, 'Noise seed.'),
+  ], ['Alight Motion Style'], true),
+  def('rotation-wiggle', 'Rotation Wiggle', 'MOTION', 'Organic Perlin rotational sway around layer anchor point.', [
+    P.num('frequency', 'Frequency', 1.8, 0.2, 10, 0.1, 'Oscillation speed.', 'Hz'),
+    P.num('angle', 'Max Angle', 8, 1, 45, 0.5, 'Peak rotation swing.', '°'),
+    P.num('seed', 'Seed', 23, 1, 999, 1, 'Noise variation seed.'),
+  ], ['Alight Motion Style'], true),
+  def('scale-pulse', 'Scale Pulse', 'MOTION', 'Rhythmic sine-wave scale breathing animation.', [
+    P.num('speed', 'Pulse Speed', 2.0, 0.2, 10, 0.1, 'Cycles per second.', 'Hz'),
+    P.num('amount', 'Scale Delta', 12, 0, 50, 1, 'Scale oscillation range.', '%'),
+    P.num('baseScale', 'Base Scale', 100, 50, 150, 1, 'Center scale multiplier.', '%'),
+  ], ['CapCut Style'], true),
+  def('optical-flow-sim', 'Optical Flow Sim', 'MOTION', 'Blends stepped motion trails to mimic silky optical frame interpolation.', [
+    P.num('intensity', 'Trail Blend', 75, 0, 100, 1, 'Optical blend mix.', '%'),
+  ], ['After Effects Style'], true),
+  def('echo', 'Echo', 'MOTION', 'Stacks progressive ghosted frame echoes trailing behind motion.', [
+    P.num('echoes', 'Echo Count', 4, 1, 8, 1, 'Number of trailing echo layers.'),
+    P.num('intensity', 'Trail Opacity', 75, 0, 100, 1, 'Echo visibility.', '%'),
+  ], ['After Effects Style'], true),
+  def('frame-blending', 'Frame Blending', 'MOTION', 'Cross-averages temporal sub-frames for dreamy slow-motion smoothness.', [
+    P.num('intensity', 'Blend Weight', 70, 0, 100, 1, 'Frame averaging amount.', '%'),
+  ], ['Free Studio FX'], true),
+  def('velocity-warp', 'Velocity Warp', 'MOTION', 'Rhythmic speed-ramp zoom surges synchronized to repeating beat arcs.', [
+    P.num('boost', 'Speed Surge', 45, 0, 150, 1, 'Peak zoom surge strength.', '%'),
+    P.num('frequency', 'Cycle Rate', 1.5, 0.2, 6, 0.1, 'Surges per second.', 'Hz'),
+  ], ['CapCut Style'], true),
+  def('shutter-drag', 'Shutter Drag', 'MOTION', 'Slow-shutter ghosting drag trail mimicking 1/15s camera exposure.', [
+    P.num('intensity', 'Drag Intensity', 80, 0, 100, 1, 'Exposure trail strength.', '%'),
+  ], ['Cinematic'], true),
+  def('loop-motion', 'Loop Motion', 'MOTION', 'Continuous seamless figure-eight looping displacement.', [
+    P.num('period', 'Loop Period', 2.0, 0.3, 8, 0.1, 'Seconds per full motion cycle.', 's'),
+    P.num('amplitude', 'Travel Range', 26, 2, 120, 1, 'Displacement amplitude.', 'px'),
+  ], ['Alight Motion Style'], true),
+  def('orbit', 'Orbit Motion Path', 'MOTION', 'Smooth circular or elliptical orbital path animation.', [
+    P.num('radius', 'Orbit Radius', 34, 2, 140, 1, 'Orbit travel radius.', 'px'),
+    P.num('speed', 'Revolutions/s', 1.2, 0.1, 6, 0.1, 'Orbital angular speed.', 'Hz'),
+    P.num('elliptical', 'Vertical Ratio', 65, 10, 100, 1, 'Ellipse flatness.', '%'),
+  ], ['Alight Motion Style'], true),
+  def('drift', 'Drift', 'MOTION', 'Slow linear directional camera drift from start to end of clip.', [
+    P.num('angle', 'Drift Angle', 25, -180, 180, 1, 'Linear travel angle.', '°'),
+    P.num('speed', 'Drift Speed', 18, 0, 80, 1, 'Pixels drifted per second.', 'px/s'),
+  ], ['Cinematic'], true),
+  def('floating', 'Floating', 'MOTION', 'Weightless gentle bobbing motion with subtle organic tilt.', [
+    P.num('height', 'Float Amplitude', 16, 2, 80, 1, 'Vertical bob distance.', 'px'),
+    P.num('speed', 'Float Rate', 0.9, 0.2, 4, 0.1, 'Cycles per second.', 'Hz'),
+    P.num('tilt', 'Tilt', 2.5, 0, 15, 0.5, 'Gentle rotational sway.', '°'),
+  ], ['CapCut Style'], true),
+  def('elastic-motion', 'Elastic Motion', 'MOTION', 'Springy overshoot bounce motion that repeats periodically.', [
+    P.num('amplitude', 'Bounce Distance', 28, 4, 120, 1, 'Initial spring deflection.', 'px'),
+    P.num('damping', 'Damping', 3.2, 0.5, 10, 0.1, 'Decay speed of bounce.'),
+    P.num('frequency', 'Spring Freq', 9, 2, 24, 0.5, 'Oscillation stiffness.'),
+    P.num('loopEvery', 'Repeat Interval', 2.5, 0.5, 10, 0.1, 'Loop period in seconds.', 's'),
+  ], ['Alight Motion Style'], true),
+
+  // 3H. GLITCH
+  def('crt-glitch', 'CRT Glitch', 'GLITCH', 'Broken CRT raster tear lines combined with RGB channel separation.', [
+    P.num('intensity', 'Glitch Intensity', 65, 0, 100, 1, 'CRT tear & scanline severity.', '%'),
+  ], ['CapCut Style'], true),
+  def('rgb-shift', 'RGB Shift', 'GLITCH', 'Clean horizontal prismatic red/blue channel offset.', [
+    P.num('shift', 'Shift Width', 10, 1, 40, 1, 'Channel offset distance.', 'px'),
+    P.num('intensity', 'Strength', 85, 0, 100, 1, 'Offset mix.', '%'),
+  ], ['After Effects Style']),
+  def('signal-interference', 'Signal Interference', 'GLITCH', 'RF broadcast noise bars sweeping unpredictably across frames.', [
+    P.num('intensity', 'Interference', 70, 0, 100, 1, 'Signal disruption strength.', '%'),
+  ], ['Glitch'], true),
+  def('tape-warble', 'Tape Warble', 'GLITCH', 'Analog magnetic tape speed wobble distorting horizontal rows.', [
+    P.num('intensity', 'Warble Depth', 65, 0, 100, 1, 'Horizontal wave wobble strength.', '%'),
+  ], ['VHS'], true),
+  def('frame-tear', 'Frame Tear', 'GLITCH', 'Rolling horizontal V-sync frame tear band moving down screen.', [
+    P.num('intensity', 'Tear Offset', 65, 0, 100, 1, 'Horizontal tear displacement.', '%'),
+  ], ['Glitch'], true),
+  def('block-glitch', 'Block Glitch', 'GLITCH', 'Digital macroblock packet corruption displacing random blocks.', [
+    P.num('intensity', 'Corruption', 65, 0, 100, 1, 'Macroblock drop rate.', '%'),
+  ], ['Glitch'], true),
+  def('color-bleed', 'Color Bleed', 'GLITCH', 'Analog composite chroma bleed smearing red and blue colors.', [
+    P.num('shift', 'Bleed Distance', 12, 1, 35, 1, 'Chroma bleed radius.', 'px'),
+    P.num('intensity', 'Strength', 75, 0, 100, 1, 'Color bleed amount.', '%'),
+  ], ['VHS']),
+  def('chroma-delay', 'Chroma Delay', 'GLITCH', 'Offsets color carrier timing relative to crisp luminance detail.', [
+    P.num('shift', 'Delay Offset', 10, 1, 35, 1, 'Chroma delay pixels.', 'px'),
+    P.num('intensity', 'Mix', 80, 0, 100, 1, 'Delay mix.', '%'),
+  ], ['VHS']),
+  def('static-burst', 'Static Burst', 'GLITCH', 'Localized snowy RF static interference strip moving vertically.', [
+    P.num('intensity', 'Static Burst', 75, 0, 100, 1, 'Noise intensity.', '%'),
+  ], ['Glitch'], true),
+  def('signal-drop', 'Signal Drop', 'GLITCH', 'Intermittent broadcast dropout dips.', [
+    P.num('intensity', 'Dropout Rate', 70, 0, 100, 1, 'Signal dip frequency.', '%'),
+  ], ['Glitch'], true),
+  def('sync-error', 'Sync Error', 'GLITCH', 'Periodic horizontal genlock sync slip tearing picture alignment.', [
+    P.num('intensity', 'Slip Distance', 70, 0, 100, 1, 'Sync slip magnitude.', '%'),
+  ], ['Glitch'], true),
+  def('pixel-corrupt', 'Pixel Corrupt', 'GLITCH', 'Bit-error pixel scrambling scattered lightly across highlights.', [
+    P.num('intensity', 'Bit Error Rate', 65, 0, 100, 1, 'Corrupted sample density.', '%'),
+  ], ['Glitch'], true),
+  def('tracking-lines', 'Tracking Lines', 'GLITCH', 'Worn VCR tracking noise lines and jitter across upper/lower bands.', [
+    P.num('intensity', 'Tracking Error', 70, 0, 100, 1, 'Tracking noise severity.', '%'),
+  ], ['VHS'], true),
+  def('broadcast-damage', 'Broadcast Damage', 'GLITCH', 'Combined RF tear, scanlines, and chroma drift simulation.', [
+    P.num('intensity', 'Damage Level', 75, 0, 100, 1, 'Overall signal degradation.', '%'),
+  ], ['Glitch'], true),
+
+  // 3I. SHADOWS AND GLOW
+  def('long-shadow', 'Long Shadow', 'SHADOWS AND GLOW', 'Casts dramatic diagonal extruded shadow behind graphics and text.', [
+    P.num('distance', 'Length', 20, 2, 60, 1, 'Shadow extrusion distance.', 'px'),
+    P.num('intensity', 'Opacity', 75, 0, 100, 1, 'Shadow opacity.', '%'),
+    P.color('color', 'Shadow Color', '#000000', 'Shadow fill color.'),
+  ], ['Alight Motion Style']),
+  def('soft-shadow', 'Soft Shadow', 'SHADOWS AND GLOW', 'Diffused ambient drop shadow lifting foreground subjects gently.', [
+    P.num('distance', 'Softness', 18, 2, 60, 1, 'Shadow spread radius.', 'px'),
+    P.num('intensity', 'Opacity', 70, 0, 100, 1, 'Shadow opacity.', '%'),
+    P.color('color', 'Color', '#000000', 'Shadow color.'),
+  ], ['CapCut Style']),
+  def('cast-shadow', 'Cast Shadow', 'SHADOWS AND GLOW', 'Crisp directional shadow offset away from key light.', [
+    P.num('distance', 'Offset', 16, 2, 60, 1, 'Cast distance.', 'px'),
+    P.num('intensity', 'Opacity', 75, 0, 100, 1, 'Shadow strength.', '%'),
+    P.color('color', 'Color', '#000000', 'Shadow tint.'),
+  ], ['After Effects Style']),
+  def('perspective-shadow', 'Perspective Shadow', 'SHADOWS AND GLOW', 'Angled directional cast shadow adding 3D spatial depth.', [
+    P.num('distance', 'Depth Offset', 22, 2, 60, 1, 'Horizontal/vertical depth throw.', 'px'),
+    P.num('intensity', 'Opacity', 70, 0, 100, 1, 'Shadow strength.', '%'),
+    P.color('color', 'Color', '#000000', 'Shadow color.'),
+  ], ['After Effects Style']),
+  def('contact-shadow', 'Contact Shadow', 'SHADOWS AND GLOW', 'Tight grounded shadow beneath the bottom edge of a layer.', [
+    P.num('intensity', 'Darkness', 75, 0, 100, 1, 'Contact shadow density.', '%'),
+    P.color('color', 'Color', '#000000', 'Shadow color.'),
+  ], ['3D Effects']),
+  def('floor-shadow', 'Floor Shadow', 'SHADOWS AND GLOW', 'Soft elliptical studio floor shadow centered beneath subjects.', [
+    P.num('intensity', 'Shadow Alpha', 70, 0, 100, 1, 'Floor shadow darkness.', '%'),
+    P.color('color', 'Color', '#000000', 'Shadow tint.'),
+  ], ['3D Effects']),
+  def('ambient-occlusion', 'Ambient Occlusion', 'SHADOWS AND GLOW', 'Darkens tight contrast crevices for realistic surface contact depth.', [
+    P.num('intensity', 'Occlusion', 70, 0, 100, 1, 'Crevice darkening factor.', '%'),
+  ], ['3D Effects']),
+  def('pulse-glow', 'Pulse Glow', 'SHADOWS AND GLOW', 'Animated breathing neon bloom synchronized over time.', [
+    P.num('radius', 'Radius', 24, 4, 60, 1, 'Glow bloom radius.', 'px'),
+    P.num('speed', 'Pulse Rate', 3, 0.5, 10, 0.5, 'Glow breathing speed.', 'Hz'),
+    P.num('intensity', 'Intensity', 85, 0, 100, 1, 'Peak glow strength.', '%'),
+  ], ['CapCut Style'], true),
+  def('soft-aura', 'Soft Aura', 'SHADOWS AND GLOW', 'Smooth pastel halo diffusion wrapping bright highlights.', [
+    P.num('radius', 'Aura Radius', 26, 4, 70, 1, 'Halo spread.', 'px'),
+    P.num('intensity', 'Intensity', 75, 0, 100, 1, 'Aura visibility.', '%'),
+  ], ['Glow']),
+  def('radiance', 'Radiance', 'SHADOWS AND GLOW', 'Luminous highlight bloom giving footage ethereal radiance.', [
+    P.num('radius', 'Bloom Size', 22, 4, 60, 1, 'Radiance spread radius.', 'px'),
+    P.num('intensity', 'Mix', 80, 0, 100, 1, 'Radiance strength.', '%'),
+  ], ['Cinematic']),
+  def('shadow-blur', 'Shadow Blur', 'SHADOWS AND GLOW', 'Wide feathered perimeter drop shadow blur.', [
+    P.num('distance', 'Blur Spread', 22, 4, 60, 1, 'Feathered blur width.', 'px'),
+    P.num('intensity', 'Opacity', 75, 0, 100, 1, 'Shadow opacity.', '%'),
+    P.color('color', 'Color', '#000000', 'Shadow color.'),
+  ], ['Free Studio FX']),
+  def('silhouette-shadow', 'Silhouette Shadow', 'SHADOWS AND GLOW', 'Tints shadow silhouettes cleanly into dramatic stylized tones.', [
+    P.num('intensity', 'Silhouette Mix', 75, 0, 100, 1, 'Silhouette blend strength.', '%'),
+    P.color('color', 'Tint Color', '#09090b', 'Target shadow tone.'),
+  ], ['Artistic']),
+
+  // 3J. NOISE AND TEXTURE
+  def('fine-grain', 'Fine Grain', 'NOISE AND TEXTURE', 'Subtle 35mm fine photochemical film grain.', [
+    P.num('amount', 'Grain Amount', 32, 0, 100, 1, 'Fine grain amplitude.'),
+  ], ['Film']),
+  def('heavy-grain', 'Heavy Grain', 'NOISE AND TEXTURE', 'Coarse high-ISO pushed celluloid film grain.', [
+    P.num('amount', 'Grain Amount', 58, 0, 100, 1, 'Coarse grain amplitude.'),
+  ], ['Film']),
+  def('color-noise', 'Color Noise', 'NOISE AND TEXTURE', 'Chromatic RGB digital sensor noise.', [
+    P.num('amount', 'Chroma Noise', 42, 0, 100, 1, 'Color speckle intensity.'),
+  ], ['Noise']),
+  def('luma-noise', 'Luma Noise', 'NOISE AND TEXTURE', 'Clean monochromatic luminance-only noise.', [
+    P.num('amount', 'Luma Noise', 40, 0, 100, 1, 'Monochrome noise intensity.'),
+  ], ['Noise']),
+  def('turbulent-noise', 'Turbulent Noise', 'NOISE AND TEXTURE', 'Organic multi-octave FBM noise texture overlay.', [
+    P.num('scale', 'Noise Scale', 28, 8, 120, 1, 'Feature scale in pixels.', 'px'),
+    P.num('amount', 'Strength', 45, 0, 100, 1, 'Texture blend weight.'),
+  ], ['After Effects Style']),
+  def('perlin-texture', 'Perlin Texture', 'NOISE AND TEXTURE', 'Smooth organic cloud-like Perlin surface variation.', [
+    P.num('scale', 'Texture Scale', 36, 8, 140, 1, 'Perlin feature size.', 'px'),
+    P.num('amount', 'Contrast', 40, 0, 100, 1, 'Surface modulation intensity.'),
+  ], ['Texture']),
+  def('canvas-texture', 'Canvas Texture', 'NOISE AND TEXTURE', 'Woven cross-thread artist canvas grain.', [
+    P.num('amount', 'Weave Depth', 55, 0, 100, 1, 'Canvas thread visibility.'),
+  ], ['Artistic']),
+  def('grunge-overlay', 'Grunge Overlay', 'NOISE AND TEXTURE', 'Distressed blotchy dark grunge weathering layer.', [
+    P.num('scale', 'Patch Scale', 34, 10, 120, 1, 'Grunge patch scale.', 'px'),
+    P.num('amount', 'Dirtiness', 48, 0, 100, 1, 'Grunge blend level.'),
+  ], ['Texture']),
+  def('dusty-gate', 'Dusty Gate', 'NOISE AND TEXTURE', 'Floating white film-gate hairs and dust specks.', [
+    P.num('amount', 'Dust Count', 45, 5, 100, 1, 'Number of dust particles.'),
+  ], ['Film'], true),
+  def('scratch-overlay', 'Scratch Overlay', 'NOISE AND TEXTURE', 'Vertical celluloid film scratch streaks.', [
+    P.num('amount', 'Scratch Density', 42, 5, 100, 1, 'Number and visibility of scratches.'),
+  ], ['Film'], true),
+  def('vhs-dirt', 'VHS Dirt', 'NOISE AND TEXTURE', 'Analog tape specks and dropout scratch flecks.', [
+    P.num('amount', 'Dirt Amount', 45, 5, 100, 1, 'Tape dirt density.'),
+  ], ['VHS'], true),
+  def('concrete-texture', 'Concrete Texture', 'NOISE AND TEXTURE', 'Matte speckled mineral concrete surface grain.', [
+    P.num('scale', 'Grain Scale', 22, 8, 90, 1, 'Concrete texture scale.', 'px'),
+    P.num('amount', 'Roughness', 42, 0, 100, 1, 'Surface contrast.'),
+  ], ['Texture']),
+  def('scratch-lines', 'Scratch Lines', 'NOISE AND TEXTURE', 'Crisp distressed micro-scratches across frame.', [
+    P.num('amount', 'Line Count', 38, 5, 100, 1, 'Scratch frequency.'),
+  ], ['Texture'], true),
+  def('dust-motes', 'Dust Motes', 'NOISE AND TEXTURE', 'Soft airborne cinematic dust motes drifting across light.', [
+    P.num('amount', 'Mote Count', 45, 5, 100, 1, 'Particle density.'),
+  ], ['Environment'], true),
+  def('vignette-grain', 'Vignette Grain', 'NOISE AND TEXTURE', 'Combines optical edge vignette darkening with organic grain.', [
+    P.num('amount', 'Strength', 48, 0, 100, 1, 'Vignette + grain intensity.'),
+  ], ['Film']),
+
+  // 3K. MASKING, COMPOSITING & TRACKING
+  def('simple-choker', 'Simple Choker', 'MASKING', 'Tightens or expands alpha matte edges to remove fringe halos.', [
+    P.num('amount', 'Choke', 45, 0, 100, 1, 'Alpha matte shrink/expand factor.', '%'),
+  ], ['After Effects Style']),
+  def('alpha-feather', 'Alpha Feather', 'MASKING', 'Softens semi-transparent alpha edge falloff cleanly.', [
+    P.num('amount', 'Feather', 45, 0, 100, 1, 'Edge alpha softness.', '%'),
+  ], ['Masking']),
+  def('alpha-blur', 'Alpha Blur', 'MASKING', 'Softens matte boundaries smoothly without blurring interior color.', [
+    P.num('amount', 'Edge Softness', 40, 0, 100, 1, 'Alpha falloff softness.', '%'),
+  ], ['Masking']),
+  def('alpha-edge-refine', 'Alpha Edge Refine', 'MASKING', 'Cleans jagged keyed cutouts with balanced alpha tightening.', [
+    P.num('amount', 'Refinement', 50, 0, 100, 1, 'Alpha cleanup threshold.', '%'),
+  ], ['Keying']),
+  def('edge-blending', 'Edge Blending', 'COMPOSITING', 'Blends layer perimeter transparency into underlying video tracks.', [
+    P.num('amount', 'Blend Falloff', 40, 0, 100, 1, 'Perimeter transparency mix.', '%'),
+  ], ['Compositing']),
+  def('channel-arithmetic', 'Channel Arithmetic', 'COMPOSITING', 'Uses luminance channel math to drive dynamic layer transparency.', [
+    P.num('amount', 'Mix', 65, 0, 100, 1, 'Luminance-to-alpha blend factor.', '%'),
+  ], ['After Effects Style']),
+  def('subtract-overlay', 'Subtract Overlay', 'COMPOSITING', 'Subtracts underlying track RGB values cleanly for stylized cutouts.', [
+    P.num('amount', 'Subtract Mix', 65, 0, 100, 1, 'Background subtraction factor.', '%'),
+  ], ['Compositing']),
+  def('multiply-texture', 'Multiply Texture', 'COMPOSITING', 'Multiplies layer textures cleanly against background video layers.', [
+    P.num('amount', 'Multiply Mix', 70, 0, 100, 1, 'Texture multiplication strength.', '%'),
+  ], ['Compositing']),
+  def('alpha-projection', 'Alpha Projection', 'COMPOSITING', 'Projects brightness values directly onto transparency channel.', [
+    P.num('amount', 'Projection Mix', 75, 0, 100, 1, 'Projection blend weight.', '%'),
+  ], ['Compositing']),
+  def('3d-camera-projection', '3D Camera Projection', 'CAMERA EFFECTS', 'Tilts layer plane into simulated 3D camera perspective.', [
+    P.num('tilt', 'Camera Tilt', 18, -55, 55, 1, 'Perspective tilt angle.', '°'),
+  ], ['After Effects Style']),
+  def('planar-track-overlay', 'Planar Track Overlay', 'COMPOSITING', 'Matches perspective slant for tracked signage and screens.', [
+    P.num('tilt', 'Plane Angle', 14, -55, 55, 1, 'Planar perspective angle.', '°'),
+  ], ['After Effects Style']),
+  def('object-track-overlay', 'Object Track Overlay', 'COMPOSITING', 'Renders crisp motion-tracker reticle target HUD overlay.', [
+    P.num('centerX', 'Target X', 50, 5, 95, 1, 'Horizontal target position.', '%'),
+    P.num('centerY', 'Target Y', 50, 5, 95, 1, 'Vertical target position.', '%'),
+    P.color('color', 'Reticle Color', '#38bdf8', 'HUD reticle color.'),
+  ], ['Free Studio FX']),
+  def('feather-edge-mask', 'Feather Edge Mask', 'MASKING', 'Applies smooth circular or rectangular vignette alpha cutout.', [
+    P.select('shape', 'Mask Shape', 'circle', [
+      { label: 'Circle', value: 'circle' },
+      { label: 'Rectangle', value: 'rect' },
+    ], 'Cutout boundary geometry.'),
+    P.num('size', 'Mask Size', 72, 20, 100, 1, 'Inner visible mask diameter.', '%'),
+    P.num('feather', 'Feather', 24, 2, 100, 1, 'Edge fade width.', 'px'),
+  ], ['Masking']),
+  def('shape-cutout', 'Shape Cutout', 'MASKING', 'Crisp geometric shape mask stencil cutout.', [
+    P.select('shape', 'Shape', 'circle', [
+      { label: 'Circle', value: 'circle' },
+      { label: 'Rectangle', value: 'rect' },
+    ], 'Stencil geometry.'),
+    P.num('size', 'Cutout Size', 68, 20, 100, 1, 'Cutout radius.', '%'),
+    P.num('feather', 'Edge Feather', 6, 1, 60, 1, 'Boundary softness.', 'px'),
+  ], ['Masking']),
+
+  // 3L. AI-ASSISTED SELECTIVE GLOW EFFECTS (100% FREE, OFFLINE-CAPABLE)
+  def(
+    'eye-glow',
+    'Eye Glow',
+    'FREE EFFECTS',
+    'Automatically detects the person\'s eyes in the video and adds a realistic glowing effect ONLY to the detected eye areas.',
+    [
+      P.num('glowIntensity', 'Glow Intensity', 115, 0, 200, 1, 'Master intensity of the selective eye glow.', '%', true),
+      P.num('glowRadius', 'Glow Radius', 48, 0, 100, 1, 'Spread radius of the outer eye aura halo.', 'px', true),
+      P.num('glowBrightness', 'Glow Brightness', 125, 20, 200, 1, 'Luminance multiplier inside iris and eye highlights.', '%', true),
+      P.num('glowOpacity', 'Glow Opacity', 88, 0, 100, 1, 'Overall opacity of the eye glow composite.', '%', true),
+      P.bool('autoColor', 'Auto Eye Color', true, 'Automatically detects natural Blue, Green, Brown, Hazel, or Grey iris color and matches glow tint.'),
+      P.color('glowColor', 'Glow Color', '#38bdf8', 'Custom override glow color when Auto Eye Color is turned off.'),
+      P.num('outerGlow', 'Outer Glow', 55, 0, 150, 1, 'Soft ambient halo radiating just outside the eye opening.', '%', true),
+      P.num('innerGlow', 'Inner Glow', 85, 0, 150, 1, 'Soft inner luminance confined strictly inside the eyelid opening.', '%', true),
+      P.num('irisGlow', 'Iris Glow', 105, 0, 150, 1, 'Focused ring glow highlighting the textured iris.', '%', true),
+      P.num('pupilProtection', 'Pupil Protection', 92, 0, 100, 1, 'Keeps the dark center pupil crisp and protected from glowing wash-out.', '%', true),
+      P.num('edgeFeather', 'Edge Feather', 65, 5, 100, 1, 'Softness of the eye mask boundary so glow blends naturally without harsh lines.', '%', true),
+      P.num('colorSaturation', 'Color Saturation', 125, 0, 200, 1, 'Color richness of the eye glow tint.', '%', true),
+      P.bool('trackingEnabled', 'Enable Tracking', true, 'Tracks left and right eye positions, head movement, and blinking across video frames.'),
+      P.num('trackingAccuracy', 'Tracking Accuracy', 85, 10, 100, 1, 'Optical motion search precision across frames.', '%', false),
+      P.select(
+        'glowAnimation',
+        'Glow Animation',
+        'pulse',
+        [
+          { label: 'None (Static)', value: 'none' },
+          { label: 'Pulse', value: 'pulse' },
+          { label: 'Shimmer', value: 'shimmer' },
+          { label: 'Breathe', value: 'breathe' },
+          { label: 'Electric Flicker', value: 'electric' },
+        ],
+        'Animated luminance modulation applied to both tracked eyes.'
+      ),
+      P.num('pulseSpeed', 'Pulse Speed', 2.0, 0.2, 8.0, 0.1, 'Speed of eye glow animation cycles.', 'Hz', true),
+      P.num('pulseIntensity', 'Pulse Intensity', 30, 0, 100, 1, 'Depth of animated glow pulsing.', '%', true),
+      P.bool('manualCorrection', 'Manual Correction', false, 'Override automatic eye detection with manual left & right eye anchors on preview.'),
+      P.num('leftEyeX', 'Left Eye X', 43, 5, 95, 0.2, 'Manual horizontal position of left eye (%).', '%', true),
+      P.num('leftEyeY', 'Left Eye Y', 41, 5, 95, 0.2, 'Manual vertical position of left eye (%).', '%', true),
+      P.num('rightEyeX', 'Right Eye X', 57, 5, 95, 0.2, 'Manual horizontal position of right eye (%).', '%', true),
+      P.num('rightEyeY', 'Right Eye Y', 41, 5, 95, 0.2, 'Manual vertical position of right eye (%).', '%', true),
+      P.num('eyeSizeScale', 'Eye Size Scale', 100, 40, 220, 1, 'Adjusts detected or manual iris size scale.', '%', true),
+    ],
+    ['Free Studio FX', 'SHADOWS AND GLOW'],
+    true,
+    false
+  ),
+  def(
+    'hair-glow',
+    'Hair Glow',
+    'FREE EFFECTS',
+    'Automatically detects the person\'s hair and applies a realistic glowing effect ONLY to the hair.',
+    [
+      P.num('glowIntensity', 'Glow Intensity', 110, 0, 200, 1, 'Master intensity of the selective hair glow.', '%', true),
+      P.num('glowRadius', 'Glow Radius', 44, 0, 100, 1, 'Outer aura spread distance around the segmented hair outline.', 'px', true),
+      P.num('glowBrightness', 'Glow Brightness', 120, 20, 200, 1, 'Luminance boost across hair strands and crown sheen.', '%', true),
+      P.num('glowOpacity', 'Glow Opacity', 85, 0, 100, 1, 'Overall blend opacity of the hair glow pass.', '%', true),
+      P.bool('autoColor', 'Auto Hair Color', true, 'Automatically detects Black, Blonde, Brown, Red, White, or Colored hair to choose matching glow.'),
+      P.color('glowColor', 'Glow Color', '#f59e0b', 'Custom override glow color when Auto Hair Color is turned off.'),
+      P.num('innerGlow', 'Inner Glow', 75, 0, 150, 1, 'Luminous glow woven inside hair locks and strands.', '%', true),
+      P.num('outerGlow', 'Outer Glow', 80, 0, 150, 1, 'Soft halo around the outer hair silhouette while protecting facial skin.', '%', true),
+      P.num('hairEdgeFeather', 'Hair Edge Feather', 58, 5, 100, 1, 'Edge softness separating glowing hair from skin, clothes, and background.', '%', true),
+      P.num('strandDetail', 'Strand Detail', 78, 0, 100, 1, 'Preserves individual fine hair strands and directional highlights inside the glow.', '%', true),
+      P.num('highlightIntensity', 'Highlight Intensity', 88, 0, 150, 1, 'Boosts specular shine along illuminated hair curves.', '%', true),
+      P.num('shadowProtection', 'Shadow Protection', 65, 0, 100, 1, 'Protects deep hair shadows from becoming washed out.', '%', true),
+      P.bool('trackingEnabled', 'Enable Tracking', true, 'Tracks head and hair movement continuously throughout the video.'),
+      P.num('trackingAccuracy', 'Tracking Accuracy', 85, 10, 100, 1, 'Temporal smoothing and motion tracking sensitivity.', '%', false),
+      P.select(
+        'glowAnimation',
+        'Glow Animation',
+        'shimmer',
+        [
+          { label: 'None (Static)', value: 'none' },
+          { label: 'Pulse', value: 'pulse' },
+          { label: 'Shimmer', value: 'shimmer' },
+          { label: 'Aura Wave', value: 'aura-wave' },
+          { label: 'Aurora Shift', value: 'aurora' },
+        ],
+        'Animated lighting wave across segmented hair.'
+      ),
+      P.num('pulseSpeed', 'Pulse Speed', 1.6, 0.2, 8.0, 0.1, 'Frequency of hair shimmer or wave animation.', 'Hz', true),
+      P.num('pulseIntensity', 'Pulse Intensity', 28, 0, 100, 1, 'Amplitude of animated hair glow modulation.', '%', true),
+      P.bool('manualCorrection', 'Manual Mask Correction', false, 'Enable manual hair region anchor and spread adjustment if auto-segmentation needs guidance.'),
+      P.num('hairCenterX', 'Hair Anchor X', 50, 5, 95, 0.2, 'Manual horizontal hair center (%).', '%', true),
+      P.num('hairCenterY', 'Hair Anchor Y', 24, 5, 95, 0.2, 'Manual vertical hair center (%).', '%', true),
+      P.num('hairSpread', 'Hair Spread', 52, 10, 95, 1, 'Mask envelope radius when Manual Mask Correction is enabled.', '%', true),
+      P.num('maskSensitivity', 'Mask Sensitivity', 60, 10, 100, 1, 'Color tolerance for separating hair strands from background.', '%', false),
+    ],
+    ['Free Studio FX', 'SHADOWS AND GLOW'],
+    true,
     false
   ),
 ];

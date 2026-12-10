@@ -60,21 +60,32 @@ h1, h2, h3, .font-display {
 
 /* Custom precision scrollbars for studio panels */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: rgba(139, 92, 246, 0.06);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(139, 92, 246, 0.28);
-  border-radius: 3px;
+  background: rgba(139, 92, 246, 0.42);
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(139, 92, 246, 0.5);
+  background: rgba(139, 92, 246, 0.65);
+}
+
+.vx-scroll-panel {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 92, 246, 0.48) rgba(139, 92, 246, 0.06);
+  scrollbar-gutter: stable;
 }
 
 /* Precision range sliders */
