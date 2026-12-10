@@ -149,7 +149,10 @@ export const EffectsBrowser: React.FC<{
     let list = EFFECT_CATALOG.filter((eff) => {
       if (category === 'Favorites') {
         if (!settings.favorites.includes(eff.id)) return false;
+      } else if (category === 'Free Effects') {
+        if (eff.isPremium) return false;
       } else if (
+        category === 'Free Studio FX' ||
         category === 'After Effects Style' ||
         category === 'CapCut Style' ||
         category === 'Alight Motion Style'
@@ -226,7 +229,7 @@ export const EffectsBrowser: React.FC<{
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search 95+ effects..."
+              placeholder="Search 135+ effects..."
               className="w-full pl-8 pr-3 py-2 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface-2)] text-xs focus:outline-none focus:ring-1 focus:ring-violet-500"
             />
           </div>
@@ -312,7 +315,7 @@ export const EffectsBrowser: React.FC<{
               >
                 <div className="relative">
                   <AnimatedEffectThumbnail def={def} />
-                  {def.isPremium && (
+                  {def.isPremium ? (
                     <span
                       className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold inline-flex items-center gap-0.5 shadow ${
                         isLocked
@@ -322,6 +325,10 @@ export const EffectsBrowser: React.FC<{
                     >
                       {isLocked ? <Lock className="w-2.5 h-2.5" /> : <Crown className="w-2.5 h-2.5" />}
                       <span>PRO</span>
+                    </span>
+                  ) : (
+                    <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-500/90 text-slate-950 shadow">
+                      FREE
                     </span>
                   )}
                 </div>

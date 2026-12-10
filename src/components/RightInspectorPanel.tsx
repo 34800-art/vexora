@@ -32,7 +32,7 @@ import {
   TextAnimationPreset,
 } from '../types/vexora';
 import { BLEND_MODE_CATALOG, getBlendModeDescription } from '../utils/blendModes';
-import { createDefaultAdjust, createDefaultBorderShadow } from '../utils/defaults';
+import { createDefaultAdjust, createDefaultBeatSyncConfig, createDefaultBorderShadow } from '../utils/defaults';
 import { KEYFRAME_PRESETS } from '../utils/keyframes';
 import { clamp, generateId } from '../utils/math';
 
@@ -1551,6 +1551,36 @@ export const RightInspectorPanel: React.FC<{
                                 </div>
                               );
                             }
+                            if (schema.type === 'layer-select') {
+                              const layerCandidates = project.clips.filter(
+                                (other) =>
+                                  other.id !== clip.id &&
+                                  other.kind !== 'audio' &&
+                                  other.kind !== 'transition-clip' &&
+                                  other.kind !== 'effect-layer' &&
+                                  other.kind !== 'filter-layer'
+                              );
+                              return (
+                                <div key={schema.key} title={schema.tooltip} className="space-y-1 text-xs">
+                                  <label className="block font-medium">{schema.label}</label>
+                                  <select
+                                    value={String(curVal || '')}
+                                    onChange={(e) => updateEffectParam(clip.id, eff.id, schema.key, e.target.value)}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface)] text-xs"
+                                  >
+                                    <option value="">Auto / None</option>
+                                    {layerCandidates.map((other) => (
+                                      <option key={other.id} value={other.id}>
+                                        {other.name} ({other.kind})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {schema.tooltip && (
+                                    <p className="text-[10px] text-[var(--vx-text-muted)] leading-tight">{schema.tooltip}</p>
+                                  )}
+                                </div>
+                              );
+                            }
                             return null;
                           })}
                         </div>
@@ -1683,11 +1713,27 @@ export const RightInspectorPanel: React.FC<{
               />
             </label>
 
-            {clip.textStyle.useGradient && (
-              <div className="flex items-center justify-between gap-2">
-                <input type="color" value={clip.textStyle.gradientStart} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, textStyle: { ...c.textStyle!, gradientStart: e.target.value } }))} />
-                <span className="text-[var(--vx-text-muted)]">to</span>
-                <input type="color" value={clip.textStyle.gradientEnd} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, textStyle: { ...c.textStyle!, gradientEnd: e.target.value } }))} />
+            {(clip.textStyle.useGradient || clip.textStyle.animatedGradient) && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <input type="color" value={clip.textStyle.gradientStart} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, textStyle: { ...c.textStyle!, gradientStart: e.target.value } }))} />
+                  <span className="text-[var(--vx-text-muted)]">to</span>
+                  <input type="color" value={clip.textStyle.gradientEnd} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, textStyle: { ...c.textStyle!, gradientEnd: e.target.value } }))} />
+                </div>
+                <label className="flex items-center justify-between">
+                  <span>Animated Gradient</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(clip.textStyle.animatedGradient)}
+                    onChange={(e) => updateClip(clip.id, (c) => ({ ...c, textStyle: { ...c.textStyle!, animatedGradient: e.target.checked, useGradient: true } }))}
+                    className="accent-violet-600"
+                  />
+                </label>
+                {clip.textStyle.animatedGradient &&
+                  renderSlider('Gradient Speed', clip.textStyle.gradientSpeed ?? 1, 0.1, 4, (v) =>
+                    updateClip(clip.id, (c) => ({ ...c, textStyle: { ...c.textStyle!, gradientSpeed: v } }), false),
+                    { step: 0.1, unit: 'x' }
+                  )}
               </div>
             )}
 
@@ -1875,6 +1921,31 @@ export const RightInspectorPanel: React.FC<{
               updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeOut: v } }), false),
               { step: 0.1, unit: 's' }
             )}
+            <div>
+              <label className="block text-[11px] text-[var(--vx-text-muted)] mb-1">Audio Fade Curve (FREE)</label>
+              <select
+                value={clip.audio.fadeCurve || 'linear'}
+                onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeCurve: e.target.value as 'linear' | 'exponential' | 's-curve' } }))}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--vx-border)] bg-[var(--vx-surface-2)] text-xs"
+              >
+                <option value="linear">Linear Ramp</option>
+                <option value="exponential">Exponential Curve</option>
+                <option value="s-curve">Smooth S-Curve</option>
+              </select>
+            </div>
+            {(clip.audio.fadeIn > 0 || clip.audio.fadeOut > 0) && (
+              <div className="grid grid-cols-2 gap-2">
+                {renderSlider('Start Vol', Math.round((clip.audio.fadeStartVol ?? 0) * 100), 0, 100, (v) =>
+                  updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeStartVol: v / 100 } }), false),
+                  { unit: '%' }
+                )}
+                {renderSlider('End Vol', Math.round((clip.audio.fadeEndVol ?? 0) * 100), 0, 100, (v) =>
+                  updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeEndVol: v / 100 } }), false),
+                  { unit: '%' }
+                )}
+              </div>
+            )}
+
             {renderSlider('Stereo Pan', clip.audio.pan * 100, -100, 100, (v) =>
               setAnimatedClipProp(clip.id, 'audio.pan', v / 100, (c) => ({ ...c, audio: { ...c.audio, pan: v / 100 } })),
               { unit: '%', kfKey: 'audio.pan' }
@@ -1883,6 +1954,144 @@ export const RightInspectorPanel: React.FC<{
               updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, pitchSemitones: v } }), false),
               { step: 0.5, unit: 'st' }
             )}
+            {renderSlider('Pitch Fine Cents', clip.audio.pitchCents ?? 0, -100, 100, (v) =>
+              updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, pitchCents: v } }), false),
+              { step: 1, unit: 'ct' }
+            )}
+
+            {/* Free Studio Audio DSP Tools */}
+            <div className="pt-2 border-t border-[var(--vx-border)] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-emerald-300">Stereo Width & Auto-Pan</span>
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px] font-bold">FREE</span>
+              </div>
+              {renderSlider('Stereo Width', clip.audio.stereoWidth ?? 100, 0, 200, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, stereoWidth: v } }), false), { unit: '%' })}
+              {renderSlider('Balance Bias', clip.audio.stereoBalance ?? 0, -100, 100, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, stereoBalance: v } }), false), { unit: '%' })}
+              {renderSlider('Mono Blend', clip.audio.monoBlend ?? 0, 0, 100, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, monoBlend: v } }), false), { unit: '%' })}
+
+              <label className="flex items-center justify-between pt-1">
+                <span>Pan Automation</span>
+                <input type="checkbox" checked={Boolean(clip.audio.panAutoEnabled)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, panAutoEnabled: e.target.checked } }))} className="accent-violet-600" />
+              </label>
+              {clip.audio.panAutoEnabled && (
+                <div className="p-2 rounded-lg bg-[var(--vx-surface-2)] border border-[var(--vx-border)] space-y-2">
+                  {renderSlider('Start Pan', Math.round((clip.audio.panStart ?? -0.8) * 100), -100, 100, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, panStart: v / 100 } }), false), { unit: '%' })}
+                  {renderSlider('End Pan', Math.round((clip.audio.panEnd ?? 0.8) * 100), -100, 100, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, panEnd: v / 100 } }), false), { unit: '%' })}
+                  <select
+                    value={clip.audio.panCurve || 'linear'}
+                    onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, panCurve: e.target.value as 'linear' | 'sine' | 'ease-in-out' } }))}
+                    className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)]"
+                  >
+                    <option value="linear">Linear Sweep</option>
+                    <option value="sine">Sine LFO Ping-Pong</option>
+                    <option value="ease-in-out">Smooth Ease In-Out</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 border-t border-[var(--vx-border)] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-cyan-300">Volume Envelope</span>
+                <button
+                  onClick={() => {
+                    const pt = { time: Number(localTime.toFixed(2)), value: 1 };
+                    const existing = [...(clip.audio.volumeEnvelope || [])];
+                    existing.push(pt);
+                    existing.sort((a, b) => a.time - b.time);
+                    updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, volumeEnvelope: existing } }));
+                  }}
+                  className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-semibold text-[10px]"
+                >
+                  + Add Point @ Playhead
+                </button>
+              </div>
+              {(clip.audio.volumeEnvelope || []).length === 0 ? (
+                <p className="text-[10px] text-[var(--vx-text-muted)]">Add envelope points to sculpt custom gain automation along this clip.</p>
+              ) : (
+                <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+                  {(clip.audio.volumeEnvelope || []).map((pt, idx) => (
+                    <div key={`${pt.time}-${idx}`} className="flex items-center gap-2 bg-[var(--vx-surface-2)] px-2 py-1 rounded">
+                      <span className="font-mono-num text-[10px] text-cyan-300 w-10">{pt.time.toFixed(1)}s</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        value={Math.round(pt.value * 100)}
+                        onChange={(e) => {
+                          const v = Number(e.target.value) / 100;
+                          const next = (clip.audio.volumeEnvelope || []).map((p, i) => (i === idx ? { ...p, value: v } : p));
+                          updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, volumeEnvelope: next } }), false);
+                        }}
+                        className="vx-slider flex-1"
+                      />
+                      <span className="font-mono-num text-[10px] w-9 text-right">{Math.round(pt.value * 100)}%</span>
+                      <button
+                        onClick={() => {
+                          const next = (clip.audio.volumeEnvelope || []).filter((_, i) => i !== idx);
+                          updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, volumeEnvelope: next } }));
+                        }}
+                        className="text-rose-400 text-[10px]"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 border-t border-[var(--vx-border)] space-y-2">
+              <label className="flex items-center justify-between font-bold text-amber-300">
+                <span>Audio Ducking (Sidechain)</span>
+                <input type="checkbox" checked={Boolean(clip.audio.duckingEnabled)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingEnabled: e.target.checked } }))} className="accent-violet-600" />
+              </label>
+              {clip.audio.duckingEnabled && (
+                <div className="p-2 rounded-lg bg-[var(--vx-surface-2)] border border-[var(--vx-border)] space-y-2">
+                  <div>
+                    <label className="block text-[10px] text-[var(--vx-text-muted)] mb-1">Trigger Source Track</label>
+                    <select
+                      value={clip.audio.duckingSourceTrackId || 'all'}
+                      onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingSourceTrackId: e.target.value } }))}
+                      className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)]"
+                    >
+                      <option value="all">All Other Tracks (Auto)</option>
+                      {project.tracks.filter((t) => t.id !== clip.trackId).map((t) => (
+                        <option key={t.id} value={t.id}>{t.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {renderSlider('Duck Reduction', clip.audio.duckingAmount ?? 55, 5, 95, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingAmount: v } }), false), { unit: '%' })}
+                  {renderSlider('Threshold', clip.audio.duckingThreshold ?? -24, -40, -3, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingThreshold: v } }), false), { unit: 'dB' })}
+                  {renderSlider('Attack', clip.audio.duckingAttackMs ?? 40, 10, 300, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingAttackMs: v } }), false), { unit: 'ms' })}
+                  {renderSlider('Release', clip.audio.duckingReleaseMs ?? 240, 50, 1200, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingReleaseMs: v } }), false), { unit: 'ms' })}
+                </div>
+              )}
+
+              <label className="flex items-center justify-between font-bold text-indigo-300">
+                <span>Audio Noise Gate</span>
+                <input type="checkbox" checked={Boolean(clip.audio.gateEnabled)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, gateEnabled: e.target.checked } }))} className="accent-violet-600" />
+              </label>
+              {clip.audio.gateEnabled && (
+                <div className="p-2 rounded-lg bg-[var(--vx-surface-2)] border border-[var(--vx-border)] space-y-2">
+                  {renderSlider('Gate Threshold', clip.audio.gateThresholdDb ?? -42, -70, -10, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, gateThresholdDb: v } }), false), { unit: 'dB' })}
+                  {renderSlider('Gate Floor Range', clip.audio.gateRangeDb ?? -48, -60, 0, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, gateRangeDb: v } }), false), { unit: 'dB' })}
+                  {renderSlider('Hold Time', clip.audio.gateHoldMs ?? 80, 10, 500, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, gateHoldMs: v } }), false), { unit: 'ms' })}
+                </div>
+              )}
+
+              <label className="flex items-center justify-between font-bold text-rose-300">
+                <span>Peak Limiter Controls</span>
+                <input type="checkbox" checked={Boolean(clip.audio.limiterEnabled)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, limiterEnabled: e.target.checked } }))} className="accent-violet-600" />
+              </label>
+              {clip.audio.limiterEnabled && (
+                <div className="p-2 rounded-lg bg-[var(--vx-surface-2)] border border-[var(--vx-border)] space-y-2">
+                  {renderSlider('Ceiling', clip.audio.limiterCeilingDb ?? -1, -12, 0, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, limiterCeilingDb: v } }), false), { step: 0.5, unit: 'dB' })}
+                  {renderSlider('Input Drive', clip.audio.limiterInputGainDb ?? 0, 0, 18, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, limiterInputGainDb: v } }), false), { step: 0.5, unit: 'dB' })}
+                  {renderSlider('Release', clip.audio.limiterReleaseMs ?? 120, 20, 500, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, limiterReleaseMs: v } }), false), { unit: 'ms' })}
+                </div>
+              )}
+            </div>
 
             {editorMode === 'advanced' && (
               <div className="pt-2 border-t border-[var(--vx-border)] space-y-2.5">
@@ -1897,12 +2106,27 @@ export const RightInspectorPanel: React.FC<{
                 {renderSlider('Delay Time', clip.audio.delayTime, 0, 1, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, delayTime: v } }), false), { step: 0.05, unit: 's' })}
                 {renderSlider('Delay Feedback', clip.audio.delayFeedback * 100, 0, 85, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, delayFeedback: v / 100 } }), false), { unit: '%' })}
                 {renderSlider('Distortion Drive', clip.audio.distortion * 100, 0, 100, (v) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, distortion: v / 100 } }), false), { unit: '%' })}
-                <label className="flex items-center justify-between">
-                  <span>Reverse Audio Playback</span>
-                  <input type="checkbox" checked={clip.audio.reverse} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, reverse: e.target.checked } }))} className="accent-violet-600" />
-                </label>
               </div>
             )}
+
+            <div className="pt-2 border-t border-[var(--vx-border)] space-y-2">
+              <label className="flex items-center justify-between">
+                <span>Reverse Audio Playback</span>
+                <input type="checkbox" checked={clip.audio.reverse} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, reverse: e.target.checked } }))} className="accent-violet-600" />
+              </label>
+              {clip.audio.reverse && (
+                <div className="grid grid-cols-2 gap-2">
+                  {renderSlider('Reverse Start', Math.round((clip.audio.reverseStart ?? 0) * 100), 0, 95, (v) =>
+                    updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, reverseStart: v / 100 } }), false),
+                    { unit: '%' }
+                  )}
+                  {renderSlider('Reverse End', Math.round((clip.audio.reverseEnd ?? 1) * 100), 5, 100, (v) =>
+                    updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, reverseEnd: v / 100 } }), false),
+                    { unit: '%' }
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1996,6 +2220,91 @@ export const RightInspectorPanel: React.FC<{
                 <input type="checkbox" checked={clip.freezeFrame} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, freezeFrame: e.target.checked }))} className="accent-violet-600" />
               </div>
             </div>
+
+            {clip.kind !== 'audio' && (
+              <div className="pt-3 border-t border-[var(--vx-border)] space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-rose-300">Beat-Synced Reactions (FREE)</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(clip.beatSync?.enabled)}
+                    onChange={(e) =>
+                      updateClip(clip.id, (c) => ({
+                        ...c,
+                        beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), enabled: e.target.checked },
+                      }))
+                    }
+                    className="accent-rose-500"
+                  />
+                </div>
+                {clip.beatSync?.enabled && (
+                  <div className="p-2.5 rounded-xl bg-[var(--vx-surface-2)] border border-rose-500/30 space-y-2">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={clip.beatSync.beatFilter}
+                        onChange={(e) =>
+                          updateClip(clip.id, (c) => ({
+                            ...c,
+                            beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), beatFilter: e.target.value as 'all' | 'strong' },
+                          }))
+                        }
+                        className="px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)]"
+                      >
+                        <option value="all">React: All Beats</option>
+                        <option value="strong">React: Strong Beats Only</option>
+                      </select>
+                      <button
+                        onClick={() => openEditorLeftTab('beats')}
+                        className="px-2 py-1 rounded bg-rose-500/20 text-rose-300 font-semibold text-[11px]"
+                      >
+                        Open Beat Editor
+                      </button>
+                    </div>
+                    {renderSlider('Beat Intensity', clip.beatSync.intensity, 0, 200, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), intensity: v } }), false),
+                      { unit: '%' }
+                    )}
+                    {renderSlider('Scale Pulse', clip.beatSync.scalePulse, 0, 60, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), scalePulse: v } }), false),
+                      { unit: '%' }
+                    )}
+                    {renderSlider('Brightness Flash', clip.beatSync.brightnessFlash, 0, 100, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), brightnessFlash: v } }), false),
+                      { unit: '%' }
+                    )}
+                    {renderSlider('Shape Bounce', clip.beatSync.shapeBounce, 0, 80, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), shapeBounce: v } }), false),
+                      { unit: 'px' }
+                    )}
+                    {renderSlider('Rotation Step', clip.beatSync.rotationStep, -45, 45, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), rotationStep: v } }), false),
+                      { unit: '°' }
+                    )}
+                    {renderSlider('Opacity Pulse', clip.beatSync.opacityPulse, 0, 60, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), opacityPulse: v } }), false),
+                      { unit: '%' }
+                    )}
+                    {renderSlider('Reaction Decay', clip.beatSync.decayMs, 80, 600, (v) =>
+                      updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), decayMs: v } }), false),
+                      { unit: 'ms' }
+                    )}
+                    {clip.textStyle && (
+                      <label className="flex items-center justify-between">
+                        <span>Text Words Appear on Beats</span>
+                        <input
+                          type="checkbox"
+                          checked={clip.beatSync.textAppear}
+                          onChange={(e) =>
+                            updateClip(clip.id, (c) => ({ ...c, beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), textAppear: e.target.checked } }))
+                          }
+                          className="accent-rose-500"
+                        />
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {(clip.transitionIn || clip.transitionOut || clip.transitionConfig) && (
               <div className="pt-3 border-t border-[var(--vx-border)] space-y-3">

@@ -1,6 +1,8 @@
 import {
   AdjustSettings,
   AudioSettings,
+  BeatDetectionSettings,
+  BeatSyncConfig,
   BorderShadowStyle,
   Clip,
   ClipKind,
@@ -257,19 +259,79 @@ export function createDefaultAudio(): AudioSettings {
     muted: false,
     speed: 1,
     pitchSemitones: 0,
+    pitchCents: 0,
     reverse: false,
+    reverseStart: 0,
+    reverseEnd: 1,
     eqLow: 0,
     eqMid: 0,
     eqHigh: 0,
     compressorThreshold: -18,
     compressorRatio: 1,
     limiterEnabled: true,
+    limiterCeilingDb: -0.5,
+    limiterInputGainDb: 0,
+    limiterReleaseMs: 90,
     reverbMix: 0,
     delayTime: 0,
     delayFeedback: 0,
     echoMix: 0,
     distortion: 0,
     noiseReduction: 0,
+    stereoWidth: 100,
+    stereoBalance: 0,
+    monoBlend: 0,
+    duckingEnabled: false,
+    duckingSourceTrackId: '',
+    duckingAmount: 55,
+    duckingThreshold: -22,
+    duckingAttackMs: 45,
+    duckingReleaseMs: 280,
+    volumeEnvelope: [],
+    gateEnabled: false,
+    gateThresholdDb: -42,
+    gateRangeDb: -32,
+    gateHoldMs: 80,
+    panAutoEnabled: false,
+    panStart: -0.6,
+    panEnd: 0.6,
+    panCurve: 'linear',
+    fadeCurve: 'linear',
+    fadeStartVol: 0,
+    fadeEndVol: 0,
+  };
+}
+
+export function createDefaultBeatSettings(): BeatDetectionSettings {
+  return {
+    audioTrackId: 'all',
+    sensitivity: 62,
+    minBeatStrength: 28,
+    startTime: 0,
+    endTime: 0,
+    detailMode: 'strong',
+    markerColor: '#f59e0b',
+    markerSize: 'md',
+    estimatedBpm: 0,
+  };
+}
+
+export function createDefaultBeatSyncConfig(): BeatSyncConfig {
+  return {
+    enabled: false,
+    audioTrackId: 'all',
+    beatFilter: 'all',
+    intensity: 100,
+    decayMs: 220,
+    scalePulse: 12,
+    brightnessFlash: 20,
+    textAppear: false,
+    shapeBounce: 0,
+    imageZoom: 0,
+    transitionOnBeat: false,
+    particleReact: 60,
+    rotationStep: 0,
+    opacityPulse: 0,
   };
 }
 
@@ -430,6 +492,7 @@ export function createDefaultClip(params: {
     motionTrack: null,
     lutData: null,
     generatorColor: params.generatorColor || '#7c3aed',
+    beatSync: createDefaultBeatSyncConfig(),
   };
 }
 
@@ -465,6 +528,9 @@ export function createEmptyProject(overrides?: Partial<ProjectSettings>): Projec
     tracks,
     clips: [],
     media: [],
+    beatMarkers: [],
+    beatSettings: createDefaultBeatSettings(),
+    beatSnapping: true,
     createdAt: Date.now(),
     updatedAt: Date.now(),
     version: '1.0.0',
@@ -515,7 +581,21 @@ export function sanitizeProject(raw: unknown): Project | null {
       effects: Array.isArray(c.effects) ? c.effects : [],
       filters: Array.isArray(c.filters) ? c.filters : [],
       keyframes: c.keyframes && typeof c.keyframes === 'object' ? c.keyframes : {},
+      beatSync: c.beatSync ? { ...createDefaultBeatSyncConfig(), ...c.beatSync } : createDefaultBeatSyncConfig(),
     })),
     media: Array.isArray(obj.media) ? obj.media : [],
+    beatMarkers: Array.isArray(obj.beatMarkers)
+      ? obj.beatMarkers.map((bm) => ({
+          id: bm.id || generateId('beat'),
+          time: Math.max(0, Number(bm.time) || 0),
+          strength: Math.max(0, Math.min(1, Number(bm.strength) || 0.7)),
+          source: bm.source === 'manual' ? 'manual' : 'auto',
+          isStrong: Boolean(bm.isStrong),
+          color: bm.color || '#f59e0b',
+          label: bm.label,
+        }))
+      : [],
+    beatSettings: { ...createDefaultBeatSettings(), ...(obj.beatSettings || {}) },
+    beatSnapping: obj.beatSnapping !== false,
   };
 }

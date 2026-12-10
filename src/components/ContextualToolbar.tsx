@@ -81,6 +81,14 @@ type DrawerId =
   | 'audioEcho'
   | 'audioReverb'
   | 'audioPan'
+  | 'audioWidth'
+  | 'audioDuck'
+  | 'audioEnvelope'
+  | 'audioGate'
+  | 'audioPanAuto'
+  | 'audioLimiter'
+  | 'audioReverseRange'
+  | 'beatSync'
   | 'targetClip'
   | 'transDuration'
   | 'transPicker'
@@ -225,6 +233,13 @@ export const ContextualToolbar: React.FC<{
           >
             <Blend className="w-3 h-3 text-blue-400" />
             <span>Blend</span>
+          </button>
+          <button
+            onClick={() => openEditorLeftTab('beats')}
+            className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 hover:border-rose-400 text-rose-200 text-[11px] font-semibold inline-flex items-center gap-1"
+          >
+            <Music className="w-3 h-3 text-rose-400" />
+            <span>Beats (FREE)</span>
           </button>
         </div>
       </div>
@@ -476,7 +491,7 @@ export const ContextualToolbar: React.FC<{
       {
         id: 'audioFade',
         label: 'Fade',
-        desc: 'Smooth audio fade-in and fade-out durations.',
+        desc: 'Smooth audio fade-in/out durations with Linear, Exponential, and S-Curve shapes.',
         icon: <Waves className="w-4 h-4 text-cyan-300" />,
         active: drawer === 'audioFade',
         onClick: () => toggleDrawer('audioFade'),
@@ -491,22 +506,74 @@ export const ContextualToolbar: React.FC<{
       },
       {
         id: 'audioPitch',
-        label: 'Pitch',
-        desc: 'Shift musical pitch up or down in semitones.',
+        label: 'Pitch & Cents',
+        desc: 'Shift musical pitch in semitones plus +/- 100 fine tuning cents.',
         icon: <Music className="w-4 h-4 text-pink-300" />,
         active: drawer === 'audioPitch',
         onClick: () => toggleDrawer('audioPitch'),
       },
       {
-        id: 'reverseAudio',
+        id: 'audioReverseRange',
         label: 'Reverse',
-        desc: 'Reverse audio playback direction.',
+        desc: 'Reverse playback fully or across a chosen range window.',
         icon: <ArrowLeftRight className="w-4 h-4 text-amber-300" />,
-        active: clip.audio.reverse,
-        onClick: () => {
-          updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, reverse: !c.audio.reverse } }));
-          notify(!clip.audio.reverse ? 'Audio reversed.' : 'Audio forward.', 'info');
-        },
+        active: clip.audio.reverse || drawer === 'audioReverseRange',
+        onClick: () => toggleDrawer('audioReverseRange'),
+      },
+      {
+        id: 'audioWidth',
+        label: 'Stereo Width',
+        desc: 'Widen stereo field (0-200%), adjust balance, or blend to mono.',
+        icon: <Maximize2 className="w-4 h-4 text-cyan-300" />,
+        active: drawer === 'audioWidth',
+        onClick: () => toggleDrawer('audioWidth'),
+      },
+      {
+        id: 'audioDuck',
+        label: 'Ducking',
+        desc: 'Automatically duck audio volume when another voice or track speaks.',
+        icon: <Volume2 className="w-4 h-4 text-amber-300" />,
+        active: drawer === 'audioDuck' || Boolean(clip.audio.duckingEnabled),
+        onClick: () => toggleDrawer('audioDuck'),
+      },
+      {
+        id: 'audioEnvelope',
+        label: 'Envelope',
+        desc: 'Place and shape multi-point volume automation curves along the clip.',
+        icon: <Activity className="w-4 h-4 text-emerald-300" />,
+        active: drawer === 'audioEnvelope',
+        onClick: () => toggleDrawer('audioEnvelope'),
+      },
+      {
+        id: 'audioGate',
+        label: 'Gate',
+        desc: 'Silence room noise below a dB threshold cleanly.',
+        icon: <Shield className="w-4 h-4 text-indigo-300" />,
+        active: drawer === 'audioGate' || Boolean(clip.audio.gateEnabled),
+        onClick: () => toggleDrawer('audioGate'),
+      },
+      {
+        id: 'audioPanAuto',
+        label: 'Auto-Pan',
+        desc: 'Animate stereo panning automatically between start & end targets.',
+        icon: <ArrowLeftRight className="w-4 h-4 text-violet-300" />,
+        active: drawer === 'audioPanAuto' || Boolean(clip.audio.panAutoEnabled),
+        onClick: () => toggleDrawer('audioPanAuto'),
+      },
+      {
+        id: 'audioLimiter',
+        label: 'Limiter',
+        desc: 'Cap peak loudness with ceiling, drive gain, and release controls.',
+        icon: <Gauge className="w-4 h-4 text-rose-300" />,
+        active: drawer === 'audioLimiter' || Boolean(clip.audio.limiterEnabled),
+        onClick: () => toggleDrawer('audioLimiter'),
+      },
+      {
+        id: 'beatsEditor',
+        label: 'Detect Beats',
+        desc: 'Open free Auto Beat Detection & Beat Marker Editor.',
+        icon: <Music className="w-4 h-4 text-rose-400" />,
+        onClick: () => openEditorLeftTab('beats'),
       },
       {
         id: 'audioEq',
@@ -1032,6 +1099,14 @@ export const ContextualToolbar: React.FC<{
         icon: <RefreshCw className="w-4 h-4 text-blue-300" />,
         active: drawer === 'replace',
         onClick: () => toggleDrawer('replace'),
+      },
+      {
+        id: 'beatSync',
+        label: 'Beat Sync',
+        desc: 'Pulse scale, bounce, flash, and transitions automatically on audio beats (FREE).',
+        icon: <Music className="w-4 h-4 text-rose-400" />,
+        active: drawer === 'beatSync' || Boolean(clip.beatSync?.enabled),
+        onClick: () => toggleDrawer('beatSync'),
       },
       {
         id: 'duplicate',
@@ -1707,25 +1782,260 @@ export const ContextualToolbar: React.FC<{
           )}
 
           {drawer === 'audioFade' && (
-            <div className="grid grid-cols-2 gap-3">
-              <label className="space-y-1">
-                <div className="flex justify-between"><span>Fade In</span><span>{clip.audio.fadeIn.toFixed(1)}s</span></div>
-                <input type="range" min={0} max={5} step={0.1} value={clip.audio.fadeIn} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeIn: Number(e.target.value) } }), false)} className="vx-slider w-full" />
-              </label>
-              <label className="space-y-1">
-                <div className="flex justify-between"><span>Fade Out</span><span>{clip.audio.fadeOut.toFixed(1)}s</span></div>
-                <input type="range" min={0} max={5} step={0.1} value={clip.audio.fadeOut} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeOut: Number(e.target.value) } }), false)} className="vx-slider w-full" />
-              </label>
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <label className="space-y-1">
+                  <div className="flex justify-between"><span>Fade In</span><span>{clip.audio.fadeIn.toFixed(1)}s</span></div>
+                  <input type="range" min={0} max={5} step={0.1} value={clip.audio.fadeIn} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeIn: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+                </label>
+                <label className="space-y-1">
+                  <div className="flex justify-between"><span>Fade Out</span><span>{clip.audio.fadeOut.toFixed(1)}s</span></div>
+                  <input type="range" min={0} max={5} step={0.1} value={clip.audio.fadeOut} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeOut: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+                </label>
+                <label className="space-y-1">
+                  <span>Curve Shape</span>
+                  <select value={clip.audio.fadeCurve || 'linear'} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeCurve: e.target.value as 'linear' | 'exponential' | 's-curve' } }))} className="w-full px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)]">
+                    <option value="linear">Linear</option>
+                    <option value="exponential">Exponential</option>
+                    <option value="s-curve">Smooth S-Curve</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <div className="flex justify-between"><span>Start / End Vol</span><span>{Math.round((clip.audio.fadeStartVol ?? 0) * 100)}%</span></div>
+                  <input type="range" min={0} max={100} value={Math.round((clip.audio.fadeStartVol ?? 0) * 100)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, fadeStartVol: Number(e.target.value) / 100 } }), false)} className="vx-slider w-full" />
+                </label>
+              </div>
             </div>
           )}
 
           {drawer === 'audioPitch' && (
-            <div className="flex items-center gap-3">
-              <label className="flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex-1 min-w-[150px] space-y-1">
                 <div className="flex justify-between"><span>Pitch Semitones</span><span>{clip.audio.pitchSemitones} st</span></div>
                 <input type="range" min={-12} max={12} step={0.5} value={clip.audio.pitchSemitones} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, pitchSemitones: Number(e.target.value) } }), false)} className="vx-slider w-full" />
               </label>
-              <button onClick={() => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, pitchSemitones: 0 } }))} className="text-violet-400 hover:underline">Reset</button>
+              <label className="flex-1 min-w-[150px] space-y-1">
+                <div className="flex justify-between"><span>Fine Cents</span><span>{clip.audio.pitchCents ?? 0} ct</span></div>
+                <input type="range" min={-100} max={100} step={1} value={clip.audio.pitchCents ?? 0} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, pitchCents: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+              <button onClick={() => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, pitchSemitones: 0, pitchCents: 0 } }))} className="text-violet-400 hover:underline">Reset</button>
+            </div>
+          )}
+
+          {drawer === 'audioReverseRange' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={clip.audio.reverse} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, reverse: e.target.checked } }))} className="accent-violet-600" />
+                <span>Reverse Audio</span>
+              </label>
+              <label className="flex-1 min-w-[120px] space-y-1">
+                <div className="flex justify-between"><span>Range Start</span><span>{Math.round((clip.audio.reverseStart ?? 0) * 100)}%</span></div>
+                <input type="range" min={0} max={95} value={Math.round((clip.audio.reverseStart ?? 0) * 100)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, reverse: true, reverseStart: Number(e.target.value) / 100 } }), false)} className="vx-slider w-full" />
+              </label>
+              <label className="flex-1 min-w-[120px] space-y-1">
+                <div className="flex justify-between"><span>Range End</span><span>{Math.round((clip.audio.reverseEnd ?? 1) * 100)}%</span></div>
+                <input type="range" min={5} max={100} value={Math.round((clip.audio.reverseEnd ?? 1) * 100)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, reverse: true, reverseEnd: Number(e.target.value) / 100 } }), false)} className="vx-slider w-full" />
+              </label>
+            </div>
+          )}
+
+          {drawer === 'audioWidth' && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="space-y-1">
+                <div className="flex justify-between"><span>Stereo Width</span><span>{Math.round(clip.audio.stereoWidth ?? 100)}%</span></div>
+                <input type="range" min={0} max={200} value={clip.audio.stereoWidth ?? 100} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, stereoWidth: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+              <label className="space-y-1">
+                <div className="flex justify-between"><span>Balance</span><span>{Math.round(clip.audio.stereoBalance ?? 0)}%</span></div>
+                <input type="range" min={-100} max={100} value={clip.audio.stereoBalance ?? 0} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, stereoBalance: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+              <label className="space-y-1">
+                <div className="flex justify-between"><span>Mono Blend</span><span>{Math.round(clip.audio.monoBlend ?? 0)}%</span></div>
+                <input type="range" min={0} max={100} value={clip.audio.monoBlend ?? 0} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, monoBlend: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+            </div>
+          )}
+
+          {drawer === 'audioDuck' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={Boolean(clip.audio.duckingEnabled)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingEnabled: e.target.checked } }))} className="accent-violet-600" />
+                <span>Enable Ducking</span>
+              </label>
+              <select
+                value={clip.audio.duckingSourceTrackId || 'all'}
+                onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingSourceTrackId: e.target.value } }))}
+                className="px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)]"
+              >
+                <option value="all">Trigger: All Other Tracks</option>
+                {project.tracks.filter((t) => t.id !== clip.trackId).map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+              <label className="flex-1 min-w-[130px] space-y-1">
+                <div className="flex justify-between"><span>Duck Amount</span><span>{clip.audio.duckingAmount ?? 55}%</span></div>
+                <input type="range" min={5} max={95} value={clip.audio.duckingAmount ?? 55} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingAmount: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+              <label className="flex-1 min-w-[130px] space-y-1">
+                <div className="flex justify-between"><span>Threshold</span><span>{clip.audio.duckingThreshold ?? -24}dB</span></div>
+                <input type="range" min={-40} max={-3} value={clip.audio.duckingThreshold ?? -24} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, duckingThreshold: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+            </div>
+          )}
+
+          {drawer === 'audioEnvelope' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => {
+                  const pt = { time: Number(localTime.toFixed(2)), value: 1 };
+                  const next = [...(clip.audio.volumeEnvelope || []), pt].sort((a, b) => a.time - b.time);
+                  updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, volumeEnvelope: next } }));
+                }}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600/25 border border-emerald-500/40 text-emerald-200 font-semibold"
+              >
+                + Add Point ({localTime.toFixed(2)}s)
+              </button>
+              <span className="text-[11px] text-[var(--vx-text-muted)]">
+                {(clip.audio.volumeEnvelope || []).length} envelope point(s) — edit levels in Audio Inspector
+              </span>
+              {(clip.audio.volumeEnvelope || []).length > 0 && (
+                <button
+                  onClick={() => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, volumeEnvelope: [] } }))}
+                  className="ml-auto text-rose-400 hover:underline"
+                >
+                  Clear Envelope
+                </button>
+              )}
+            </div>
+          )}
+
+          {drawer === 'audioGate' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={Boolean(clip.audio.gateEnabled)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, gateEnabled: e.target.checked } }))} className="accent-violet-600" />
+                <span>Enable Gate</span>
+              </label>
+              <label className="flex-1 min-w-[130px] space-y-1">
+                <div className="flex justify-between"><span>Threshold</span><span>{clip.audio.gateThresholdDb ?? -42}dB</span></div>
+                <input type="range" min={-70} max={-10} value={clip.audio.gateThresholdDb ?? -42} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, gateThresholdDb: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+              <label className="flex-1 min-w-[130px] space-y-1">
+                <div className="flex justify-between"><span>Hold</span><span>{clip.audio.gateHoldMs ?? 80}ms</span></div>
+                <input type="range" min={10} max={500} value={clip.audio.gateHoldMs ?? 80} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, gateHoldMs: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+            </div>
+          )}
+
+          {drawer === 'audioPanAuto' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={Boolean(clip.audio.panAutoEnabled)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, panAutoEnabled: e.target.checked } }))} className="accent-violet-600" />
+                <span>Auto-Pan</span>
+              </label>
+              <label className="flex-1 min-w-[110px] space-y-1">
+                <div className="flex justify-between"><span>Start</span><span>{Math.round((clip.audio.panStart ?? -0.8) * 100)}%</span></div>
+                <input type="range" min={-100} max={100} value={Math.round((clip.audio.panStart ?? -0.8) * 100)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, panStart: Number(e.target.value) / 100 } }), false)} className="vx-slider w-full" />
+              </label>
+              <label className="flex-1 min-w-[110px] space-y-1">
+                <div className="flex justify-between"><span>End</span><span>{Math.round((clip.audio.panEnd ?? 0.8) * 100)}%</span></div>
+                <input type="range" min={-100} max={100} value={Math.round((clip.audio.panEnd ?? 0.8) * 100)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, panEnd: Number(e.target.value) / 100 } }), false)} className="vx-slider w-full" />
+              </label>
+              <select
+                value={clip.audio.panCurve || 'linear'}
+                onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, panCurve: e.target.value as 'linear' | 'sine' | 'ease-in-out' } }))}
+                className="px-2 py-1 rounded border border-[var(--vx-border)] bg-[var(--vx-surface)]"
+              >
+                <option value="linear">Linear</option>
+                <option value="sine">Sine LFO</option>
+                <option value="ease-in-out">Ease In-Out</option>
+              </select>
+            </div>
+          )}
+
+          {drawer === 'audioLimiter' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={Boolean(clip.audio.limiterEnabled)} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, limiterEnabled: e.target.checked } }))} className="accent-violet-600" />
+                <span>Limiter ON</span>
+              </label>
+              <label className="flex-1 min-w-[120px] space-y-1">
+                <div className="flex justify-between"><span>Ceiling</span><span>{clip.audio.limiterCeilingDb ?? -1}dB</span></div>
+                <input type="range" min={-12} max={0} step={0.5} value={clip.audio.limiterCeilingDb ?? -1} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, limiterCeilingDb: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+              <label className="flex-1 min-w-[120px] space-y-1">
+                <div className="flex justify-between"><span>Drive</span><span>{clip.audio.limiterInputGainDb ?? 0}dB</span></div>
+                <input type="range" min={0} max={18} step={0.5} value={clip.audio.limiterInputGainDb ?? 0} onChange={(e) => updateClip(clip.id, (c) => ({ ...c, audio: { ...c.audio, limiterInputGainDb: Number(e.target.value) } }), false)} className="vx-slider w-full" />
+              </label>
+            </div>
+          )}
+
+          {drawer === 'beatSync' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 font-semibold text-rose-300">
+                <input
+                  type="checkbox"
+                  checked={Boolean(clip.beatSync?.enabled)}
+                  onChange={(e) =>
+                    updateClip(clip.id, (c) => ({
+                      ...c,
+                      beatSync: {
+                        enabled: e.target.checked,
+                        beatFilter: c.beatSync?.beatFilter || 'all',
+                        intensity: c.beatSync?.intensity ?? 100,
+                        decayMs: c.beatSync?.decayMs ?? 220,
+                        scalePulse: c.beatSync?.scalePulse ?? 12,
+                        brightnessFlash: c.beatSync?.brightnessFlash ?? 20,
+                        textAppear: c.beatSync?.textAppear ?? false,
+                        shapeBounce: c.beatSync?.shapeBounce ?? 0,
+                        imageZoom: c.beatSync?.imageZoom ?? 0,
+                        transitionOnBeat: c.beatSync?.transitionOnBeat ?? false,
+                        particleReact: c.beatSync?.particleReact ?? 100,
+                        rotationStep: c.beatSync?.rotationStep ?? 0,
+                        opacityPulse: c.beatSync?.opacityPulse ?? 0,
+                      },
+                    }))
+                  }
+                  className="accent-rose-500"
+                />
+                <span>Beat Sync ON</span>
+              </label>
+              <label className="flex-1 min-w-[120px] space-y-1">
+                <div className="flex justify-between"><span>Scale Pulse</span><span>{clip.beatSync?.scalePulse ?? 12}%</span></div>
+                <input
+                  type="range"
+                  min={0}
+                  max={60}
+                  value={clip.beatSync?.scalePulse ?? 12}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    updateClip(clip.id, (c) => ({
+                      ...c,
+                      beatSync: { ...(c.beatSync || { enabled: true, beatFilter: 'all', intensity: 100, decayMs: 220, scalePulse: v, brightnessFlash: 0, textAppear: false, shapeBounce: 0, imageZoom: 0, transitionOnBeat: false, particleReact: 100, rotationStep: 0, opacityPulse: 0 }), enabled: true, scalePulse: v },
+                    }), false);
+                  }}
+                  className="vx-slider w-full"
+                />
+              </label>
+              <label className="flex-1 min-w-[120px] space-y-1">
+                <div className="flex justify-between"><span>Flash</span><span>{clip.beatSync?.brightnessFlash ?? 20}%</span></div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={clip.beatSync?.brightnessFlash ?? 20}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    updateClip(clip.id, (c) => ({
+                      ...c,
+                      beatSync: { ...(c.beatSync || { enabled: true, beatFilter: 'all', intensity: 100, decayMs: 220, scalePulse: 12, brightnessFlash: v, textAppear: false, shapeBounce: 0, imageZoom: 0, transitionOnBeat: false, particleReact: 100, rotationStep: 0, opacityPulse: 0 }), enabled: true, brightnessFlash: v },
+                    }), false);
+                  }}
+                  className="vx-slider w-full"
+                />
+              </label>
+              <button onClick={() => openEditorLeftTab('beats')} className="px-2.5 py-1 rounded bg-rose-500/20 text-rose-200 font-semibold">
+                Beat Editor
+              </button>
             </div>
           )}
 

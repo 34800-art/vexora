@@ -199,6 +199,8 @@ export interface TextStyle {
   lineHeight: number;
   animation: TextAnimationPreset;
   animationDuration: number;
+  animatedGradient?: boolean;
+  gradientSpeed?: number;
 }
 
 export type ShapeType = 'rectangle' | 'circle' | 'ellipse' | 'line' | 'polygon' | 'star' | 'custom-path';
@@ -221,6 +223,11 @@ export interface ShapeStyle {
   customPath: string;
 }
 
+export interface AudioVolumeEnvelopePoint {
+  time: number; // seconds relative to clip start
+  value: number; // 0..2 linear gain multiplier
+}
+
 export interface AudioSettings {
   volume: number; // 0..2
   gainDb: number; // -24..+24
@@ -230,22 +237,57 @@ export interface AudioSettings {
   muted: boolean;
   speed: number; // 0.25..4
   pitchSemitones: number; // -12..12
+  pitchCents?: number; // -100..100 fine detune
   reverse: boolean;
+  reverseStart?: number; // 0..1 normalized source window start
+  reverseEnd?: number; // 0..1 normalized source window end
   eqLow: number; // -12..12 dB
   eqMid: number;
   eqHigh: number;
   compressorThreshold: number; // -60..0 dB
   compressorRatio: number; // 1..20
   limiterEnabled: boolean;
+  limiterCeilingDb?: number; // -12..0 dB
+  limiterInputGainDb?: number; // 0..18 dB
+  limiterReleaseMs?: number; // 20..500 ms
   reverbMix: number; // 0..1
   delayTime: number; // 0..1 s
   delayFeedback: number; // 0..0.85
   echoMix: number; // 0..1
   distortion: number; // 0..1
   noiseReduction: number; // 0..1
+  stereoWidth?: number; // 0..200 (%)
+  stereoBalance?: number; // -100..100
+  monoBlend?: number; // 0..100 (%)
+  duckingEnabled?: boolean;
+  duckingSourceTrackId?: string;
+  duckingAmount?: number; // 0..100 (%)
+  duckingThreshold?: number; // -40..-3 dB
+  duckingAttackMs?: number; // 10..300 ms
+  duckingReleaseMs?: number; // 50..1200 ms
+  volumeEnvelope?: AudioVolumeEnvelopePoint[];
+  gateEnabled?: boolean;
+  gateThresholdDb?: number; // -70..-10 dB
+  gateRangeDb?: number; // -60..0 dB
+  gateHoldMs?: number; // 10..500 ms
+  panAutoEnabled?: boolean;
+  panStart?: number; // -1..1
+  panEnd?: number; // -1..1
+  panCurve?: 'linear' | 'sine' | 'ease-in-out';
+  fadeCurve?: 'linear' | 'exponential' | 's-curve';
+  fadeStartVol?: number; // 0..1
+  fadeEndVol?: number; // 0..1
 }
 
-export type EffectParamType = 'number' | 'boolean' | 'color' | 'select' | 'curves' | 'liquify-pad' | 'corner-pin-pad';
+export type EffectParamType =
+  | 'number'
+  | 'boolean'
+  | 'color'
+  | 'select'
+  | 'layer-select'
+  | 'curves'
+  | 'liquify-pad'
+  | 'corner-pin-pad';
 
 export interface EffectParameterSchema {
   key: string;
@@ -271,6 +313,7 @@ export type EffectCategory =
   | 'Color Correction'
   | 'Color Grading'
   | 'Lighting'
+  | 'Environment'
   | 'Glow'
   | 'Lens Effects'
   | 'Retro'
@@ -280,6 +323,8 @@ export type EffectCategory =
   | 'Noise'
   | 'Texture'
   | 'Outline'
+  | 'Text & Graphics'
+  | 'Compositing'
   | 'Stylize'
   | 'Artistic'
   | 'Keying'
@@ -295,6 +340,7 @@ export type EffectStyleTag =
   | 'After Effects Style'
   | 'CapCut Style'
   | 'Alight Motion Style'
+  | 'Free Studio FX'
   | EffectCategory;
 
 export interface EffectDefinition {
@@ -505,6 +551,45 @@ export type OverlayCategoryType =
   | 'custom'
   | 'text';
 
+export interface BeatMarker {
+  id: string;
+  time: number; // timeline seconds
+  strength: number; // 0..1 onset energy
+  source: 'auto' | 'manual';
+  isStrong: boolean;
+  color: string;
+  label?: string;
+}
+
+export interface BeatDetectionSettings {
+  audioTrackId: string | 'all';
+  sensitivity: number; // 0..100
+  minBeatStrength: number; // 0..100
+  startTime: number; // seconds
+  endTime: number; // seconds (0 = full track)
+  detailMode: 'strong' | 'detailed';
+  markerColor: string;
+  markerSize: 'sm' | 'md' | 'lg';
+  estimatedBpm: number;
+}
+
+export interface BeatSyncConfig {
+  enabled: boolean;
+  audioTrackId?: string | 'all';
+  beatFilter: 'all' | 'strong';
+  intensity: number; // 0..200%
+  decayMs: number; // 80..600ms
+  scalePulse: number; // 0..60%
+  brightnessFlash: number; // 0..100%
+  textAppear: boolean;
+  shapeBounce: number; // 0..80px
+  imageZoom: number; // 0..50%
+  transitionOnBeat: boolean;
+  particleReact: number; // 0..200%
+  rotationStep: number; // -45..45 deg
+  opacityPulse: number; // 0..60%
+}
+
 export interface Clip {
   id: string;
   trackId: string;
@@ -548,6 +633,7 @@ export interface Clip {
   motionTrack?: MotionTrackData | null;
   lutData?: Lut3D | null;
   generatorColor?: string;
+  beatSync?: BeatSyncConfig;
 }
 
 export interface Track {
@@ -606,6 +692,9 @@ export interface Project {
   tracks: Track[];
   clips: Clip[];
   media: MediaAsset[];
+  beatMarkers?: BeatMarker[];
+  beatSettings?: BeatDetectionSettings;
+  beatSnapping?: boolean;
   thumbnailUrl?: string;
   createdAt: number;
   updatedAt: number;

@@ -1,11 +1,12 @@
 import { applyFilterInstanceToCanvas } from '../data/filtersCatalog';
 import { applyEffectsToCanvas, computeMotionEffectDelta } from '../effects/effectAlgorithms';
 import { applyClipTransition } from '../transitions/transitionRegistry';
-import { Clip, MaskConfig, Project, ShapeStyle, TextStyle, Transform3DProps } from '../types/vexora';
+import { BeatSyncConfig, Clip, MaskConfig, Project, ShapeStyle, TextStyle, Transform3DProps } from '../types/vexora';
 import { compositeWithBlendMode } from '../utils/blendModes';
 import { getAnimatedNumber } from '../utils/keyframes';
 import { clamp, lerp, seededRandom } from '../utils/math';
 import { sampleProjectAudioEnergy } from './audioEngine';
+import { BeatSyncEvaluation, evaluateBeatSyncPulse } from './beatEngine';
 import { getImageElement, getVideoElement } from './mediaLoader';
 import { renderLayerIn3D, renderStandalone3DObject } from './renderer3d';
 
@@ -135,13 +136,22 @@ function drawTextLayer(
   w: number,
   h: number,
   localTime: number,
-  clipDuration: number
+  clipDuration: number,
+  beatSync?: BeatSyncConfig,
+  beatEval?: BeatSyncEvaluation
 ): void {
   const animDur = Math.max(0.1, style.animationDuration || 0.8);
   const p = clamp(localTime / animDur, 0, 1);
   const easeOut = 1 - Math.pow(1 - p, 3);
 
   let text = style.content || '';
+  if (beatSync?.enabled && beatSync.textAppear && beatEval && beatEval.beatCountSoFar > 0) {
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length > 1) {
+      const visibleWords = clamp(beatEval.beatCountSoFar, 1, words.length);
+      text = words.slice(0, visibleWords).join(' ');
+    }
+  }
   let alpha = 1;
   let offsetX = 0;
   let offsetY = 0;
@@ -251,13 +261,21 @@ function drawTextLayer(
   ctx.shadowOffsetX = (style.shadowOffsetX || 0) * (h / 1080);
   ctx.shadowOffsetY = (style.shadowOffsetY || 0) * (h / 1080);
 
-  if (style.useGradient) {
-    const ang = ((style.gradientAngle || 45) * Math.PI) / 180;
+  if (style.useGradient || style.animatedGradient) {
+    const speed = style.animatedGradient ? (style.gradientSpeed || 1) : 0;
+    const ang = ((style.gradientAngle || 45) * Math.PI) / 180 + localTime * speed * 1.4;
     const gx = Math.cos(ang) * (maxWidth * 0.6);
     const gy = Math.sin(ang) * (totalH * 0.6);
     const grad = ctx.createLinearGradient(-gx, -gy, gx, gy);
-    grad.addColorStop(0, style.gradientStart || '#a855f7');
-    grad.addColorStop(1, style.gradientEnd || '#3b82f6');
+    if (style.animatedGradient) {
+      const phase = (localTime * speed * 0.45) % 1;
+      grad.addColorStop(0, style.gradientStart || '#a855f7');
+      grad.addColorStop(clamp(0.2 + phase * 0.6, 0.1, 0.9), '#38bdf8');
+      grad.addColorStop(1, style.gradientEnd || '#ec4899');
+    } else {
+      grad.addColorStop(0, style.gradientStart || '#a855f7');
+      grad.addColorStop(1, style.gradientEnd || '#3b82f6');
+    }
     ctx.fillStyle = grad;
   } else {
     ctx.fillStyle = style.color || '#ffffff';
@@ -451,7 +469,8 @@ function drawVisualSourceToCanvas(
   target: HTMLCanvasElement,
   clip: Clip,
   localTime: number,
-  mediaMap?: Map<string, string>
+  mediaMap?: Map<string, string>,
+  beatEval?: BeatSyncEvaluation
 ): boolean {
   const w = target.width;
   const h = target.height;
@@ -459,7 +478,7 @@ function drawVisualSourceToCanvas(
   ctx.clearRect(0, 0, w, h);
 
   if (clip.kind === 'text' && clip.textStyle) {
-    drawTextLayer(ctx, clip.textStyle, w, h, localTime, clip.duration);
+    drawTextLayer(ctx, clip.textStyle, w, h, localTime, clip.duration, clip.beatSync, beatEval);
     return true;
   }
 
@@ -474,7 +493,7 @@ function drawVisualSourceToCanvas(
       return true;
     }
     if (clip.textStyle) {
-      drawTextLayer(ctx, clip.textStyle, w, h, localTime, clip.duration);
+      drawTextLayer(ctx, clip.textStyle, w, h, localTime, clip.duration, clip.beatSync, beatEval);
       return true;
     }
     ctx.fillStyle = clip.generatorColor || '#7c3aed';
@@ -770,6 +789,53 @@ async function renderSceneInternal(
           c.effectTarget.scope !== 'all-layers'
       );
 
+  // Lazy per-frame offscreen resolver for cross-layer compositing effects (Double Exposure, Luma Matte, Alpha Matte, Edge Wrap)
+  const resolvedLayerCache = new Map<string, HTMLCanvasElement | null>();
+  const resolvingIds = new Set<string>();
+  const resolveLayerCanvas = (targetId: string): HTMLCanvasElement | null => {
+    if (!targetId || resolvingIds.has(targetId)) return null;
+    if (resolvedLayerCache.has(targetId)) return resolvedLayerCache.get(targetId) || null;
+    const refClip = project.clips.find((c) => c.id === targetId && !c.hidden && time >= c.startTime && time <= c.startTime + c.duration);
+    if (!refClip) {
+      resolvedLayerCache.set(targetId, null);
+      return null;
+    }
+    resolvingIds.add(targetId);
+    const refCanvas = document.createElement('canvas');
+    refCanvas.width = Math.max(1, width);
+    refCanvas.height = Math.max(1, height);
+    const refLocal = time - refClip.startTime;
+    const ok = drawVisualSourceToCanvas(refCanvas, refClip, refLocal, mediaKindMap);
+    if (!ok) {
+      resolvingIds.delete(targetId);
+      resolvedLayerCache.set(targetId, null);
+      return null;
+    }
+    if (refClip.mask.type !== 'none') {
+      applyClipMask(refCanvas, refClip.mask, refLocal, refClip.keyframes);
+    }
+    // Transform refCanvas cleanly onto positioned frame
+    const outRef = document.createElement('canvas');
+    outRef.width = Math.max(1, width);
+    outRef.height = Math.max(1, height);
+    const octx = outRef.getContext('2d')!;
+    const rtf = getEffectiveTransform(refClip, project.clips, time, width, height);
+    octx.save();
+    octx.globalAlpha = rtf.opacity;
+    const ax = (rtf.anchorX || 0) * width;
+    const ay = (rtf.anchorY || 0) * height;
+    octx.translate(width / 2 + rtf.x + ax, height / 2 + rtf.y + ay);
+    octx.rotate((rtf.rot * Math.PI) / 180);
+    octx.scale(rtf.sx * (refClip.transform.flipH ? -1 : 1), rtf.sy * (refClip.transform.flipV ? -1 : 1));
+    octx.translate(-width / 2 - ax, -height / 2 - ay);
+    octx.drawImage(refCanvas, 0, 0);
+    octx.restore();
+
+    resolvingIds.delete(targetId);
+    resolvedLayerCache.set(targetId, outRef);
+    return outRef;
+  };
+
   // Render bottom-to-top
   const trackOrder = [...project.tracks].reverse();
 
@@ -782,6 +848,14 @@ async function renderSceneInternal(
 
     for (const clip of activeClips) {
       const localTime = time - clip.startTime;
+      const beatEval = evaluateBeatSyncPulse(project.beatMarkers, time, clip.beatSync);
+      const effectiveAudioEnergy = skipEffectsAndFilters
+        ? 0
+        : clamp(
+            audioEnergy + (clip.beatSync?.enabled ? beatEval.pulse * ((clip.beatSync.particleReact ?? 100) / 100) * 0.7 : 0),
+            0,
+            1.5
+          );
 
       // Global-scope standalone Effect / Filter / Adjustment Layer clips affect layers below
       if (
@@ -799,8 +873,11 @@ async function renderSceneInternal(
         applyEffectsToCanvas(adj, resolvedEffects, {
           time: localTime,
           duration: clip.duration,
-          audioEnergy,
+          audioEnergy: effectiveAudioEnergy,
+          beatPulse: beatEval.pulse,
           lutData: clip.lutData,
+          backgroundCanvas: targetCanvas,
+          resolveLayerCanvas,
         });
         for (const flt of clip.filters || []) {
           applyFilterInstanceToCanvas(adj, flt);
@@ -861,7 +938,7 @@ async function renderSceneInternal(
       }
 
       const layer = ensureCanvas('layer', width, height);
-      const hasContent = drawVisualSourceToCanvas(layer, clip, localTime, mediaKindMap);
+      const hasContent = drawVisualSourceToCanvas(layer, clip, localTime, mediaKindMap, beatEval);
       if (!hasContent) continue;
 
       if (!skipEffectsAndFilters) {
@@ -888,8 +965,11 @@ async function renderSceneInternal(
         applyEffectsToCanvas(layer, resolvedEffects, {
           time: localTime,
           duration: clip.duration,
-          audioEnergy,
+          audioEnergy: effectiveAudioEnergy,
+          beatPulse: beatEval.pulse,
           lutData: clip.lutData,
+          backgroundCanvas: targetCanvas,
+          resolveLayerCanvas,
         });
 
         for (const flt of filtersToApply) {
@@ -928,11 +1008,76 @@ async function renderSceneInternal(
 
       const tf = getEffectiveTransform(clip, project.clips, time, width, height);
       const motionDelta = skipEffectsAndFilters
-        ? { dx: 0, dy: 0, dRotation: 0, dScale: 1, trailsCount: 0, trailsSpacing: 0, trailsDecay: 0.65, echoCount: 0, echoX: 0, echoY: 0, echoOpacity: 0.4 }
-        : computeMotionEffectDelta(resolvedEffects, localTime, clip.duration, audioEnergy);
+        ? {
+            dx: 0,
+            dy: 0,
+            dRotation: 0,
+            dScale: 1,
+            trailsCount: 0,
+            trailsSpacing: 0,
+            trailsDecay: 0.65,
+            echoCount: 0,
+            echoX: 0,
+            echoY: 0,
+            echoOpacity: 0.4,
+            layerEchoCount: 0,
+            layerEchoDelay: 0.08,
+            layerEchoDecay: 0.68,
+            layerEchoScaleStep: -0.03,
+            layerEchoTint: '#a855f7',
+            followClipId: '',
+            followStrength: 1,
+            followOffsetX: 0,
+            followOffsetY: 0,
+            followMatchScale: false,
+          }
+        : computeMotionEffectDelta(resolvedEffects, localTime, clip.duration, effectiveAudioEnergy);
 
-      const drawSingleTransform = (dxExtra = 0, dyExtra = 0, alphaScale = 1) => {
-        // Render transformed layer into temp canvas when blendStrength < 1 or linear-burn
+      // Follow Object motion target offset
+      let followDx = 0;
+      let followDy = 0;
+      let followScaleMul = 1;
+      if (!skipEffectsAndFilters && motionDelta.followClipId) {
+        const targetClip = project.clips.find((c) => c.id === motionDelta.followClipId && c.id !== clip.id);
+        if (targetClip) {
+          const targetTf = getEffectiveTransform(targetClip, project.clips, time, width, height);
+          followDx = targetTf.x * motionDelta.followStrength + motionDelta.followOffsetX * (width / 1920);
+          followDy = targetTf.y * motionDelta.followStrength + motionDelta.followOffsetY * (height / 1080);
+          if (motionDelta.followMatchScale) {
+            followScaleMul = clamp(targetTf.sx, 0.2, 4);
+          }
+        }
+      }
+
+      // Per-clip Beat Sync Reactions (100% Free Beat Sync Engine)
+      let beatScaleMul = 1;
+      let beatDyPx = 0;
+      let beatRotDeg = 0;
+      let beatOpacityMul = 1;
+      let beatFlashAmt = 0;
+      if (!skipEffectsAndFilters && clip.beatSync?.enabled && beatEval.pulse > 0.005) {
+        const bs = clip.beatSync;
+        const p = beatEval.pulse;
+        beatScaleMul += (p * ((bs.scalePulse || 0) + (bs.imageZoom || 0))) / 100;
+        beatDyPx -= p * (bs.shapeBounce || 0) * (height / 1080);
+        if (Math.abs(bs.rotationStep || 0) > 0.01) {
+          const dir = beatEval.beatCountSoFar % 2 === 0 ? 1 : -1;
+          beatRotDeg += dir * p * (bs.rotationStep || 0);
+        }
+        if ((bs.opacityPulse || 0) > 0.5) {
+          beatOpacityMul = clamp(1 - (1 - p) * (bs.opacityPulse / 100) * 0.65, 0.15, 1);
+        }
+        beatFlashAmt = clamp((p * (bs.brightnessFlash || 0)) / 100, 0, 1);
+      }
+
+      const drawSingleTransform = (
+        dxExtra = 0,
+        dyExtra = 0,
+        alphaScale = 1,
+        overrideTf = tf,
+        overrideDelta = motionDelta,
+        scaleMulExtra = 1
+      ) => {
         const adj = ensureCanvas('adj', width, height);
         const actx = adj.getContext('2d')!;
         actx.clearRect(0, 0, width, height);
@@ -944,19 +1089,21 @@ async function renderSceneInternal(
           actx.shadowOffsetX = (clip.borderShadow?.shadowOffsetX || 0) * (width / 1920);
           actx.shadowOffsetY = (clip.borderShadow?.shadowOffsetY || 0) * (height / 1080);
         }
-        const ax = (tf.anchorX || 0) * width;
-        const ay = (tf.anchorY || 0) * height;
+        const ax = (overrideTf.anchorX || 0) * width;
+        const ay = (overrideTf.anchorY || 0) * height;
         actx.translate(
-          width / 2 + tf.x + motionDelta.dx * (width / 1920) + dxExtra + ax,
-          height / 2 + tf.y + motionDelta.dy * (height / 1080) + dyExtra + ay
+          width / 2 + overrideTf.x + followDx + overrideDelta.dx * (width / 1920) + dxExtra + ax,
+          height / 2 + overrideTf.y + followDy + beatDyPx + overrideDelta.dy * (height / 1080) + dyExtra + ay
         );
-        actx.rotate(((tf.rot + motionDelta.dRotation) * Math.PI) / 180);
-        if (Math.abs(tf.skewX) > 0.05 || Math.abs(tf.skewY) > 0.05) {
-          actx.transform(1, Math.tan((tf.skewY * Math.PI) / 180), Math.tan((tf.skewX * Math.PI) / 180), 1, 0, 0);
+        actx.rotate(((overrideTf.rot + overrideDelta.dRotation + beatRotDeg) * Math.PI) / 180);
+        if (Math.abs(overrideTf.skewX) > 0.05 || Math.abs(overrideTf.skewY) > 0.05) {
+          actx.transform(1, Math.tan((overrideTf.skewY * Math.PI) / 180), Math.tan((overrideTf.skewX * Math.PI) / 180), 1, 0, 0);
         }
+        const effScaleX = overrideTf.sx * overrideDelta.dScale * followScaleMul * beatScaleMul * scaleMulExtra;
+        const effScaleY = overrideTf.sy * overrideDelta.dScale * followScaleMul * beatScaleMul * scaleMulExtra;
         actx.scale(
-          tf.sx * motionDelta.dScale * (clip.transform.flipH ? -1 : 1),
-          tf.sy * motionDelta.dScale * (clip.transform.flipV ? -1 : 1)
+          effScaleX * (clip.transform.flipH ? -1 : 1),
+          effScaleY * (clip.transform.flipV ? -1 : 1)
         );
         actx.translate(-width / 2 - ax, -height / 2 - ay);
 
@@ -964,17 +1111,28 @@ async function renderSceneInternal(
           dir === 'left' ? 'right' : dir === 'right' ? 'left' : dir === 'up' ? 'down' : 'up';
         const trIn = clip.transitionIn;
         const trOut = clip.transitionOut;
-        if (trIn && trIn.duration > 0 && localTime < trIn.duration) {
+        const inMult = clip.beatSync?.enabled && clip.beatSync.transitionOnBeat && beatEval.pulse > 0.15 ? 0.65 : 1;
+        const inDur = (trIn?.duration || 0) * inMult;
+        const outDur = (trOut?.duration || 0) * inMult;
+        if (trIn && inDur > 0 && localTime < inDur) {
           const effIn = trIn.reversed ? { ...trIn, direction: flipDir(trIn.direction) } : trIn;
-          applyClipTransition(actx, finalLayer, effIn, localTime / trIn.duration, false, width, height);
-        } else if (trOut && trOut.duration > 0 && clip.duration - localTime < trOut.duration) {
+          applyClipTransition(actx, finalLayer, effIn, localTime / inDur, false, width, height);
+        } else if (trOut && outDur > 0 && clip.duration - localTime < outDur) {
           const effOut = trOut.reversed ? { ...trOut, direction: flipDir(trOut.direction) } : trOut;
-          const outProg = 1 - (clip.duration - localTime) / trOut.duration;
+          const outProg = 1 - (clip.duration - localTime) / outDur;
           applyClipTransition(actx, finalLayer, effOut, outProg, true, width, height);
         } else {
           actx.drawImage(finalLayer, 0, 0);
         }
         actx.restore();
+
+        if (beatFlashAmt > 0.02) {
+          actx.save();
+          actx.globalCompositeOperation = 'lighter';
+          actx.fillStyle = `rgba(255, 255, 255, ${(beatFlashAmt * 0.55).toFixed(3)})`;
+          actx.fillRect(0, 0, width, height);
+          actx.restore();
+        }
 
         const effStrength = clamp(getAnimatedNumber(clip.keyframes, 'blendStrength', localTime, clip.blendStrength ?? 1), 0, 1);
         const activeBlend = clip.blendEnabled === false ? 'source-over' : (clip.blendMode || 'source-over');
@@ -982,7 +1140,7 @@ async function renderSceneInternal(
           ctx,
           adj,
           activeBlend,
-          clamp(tf.opacity * alphaScale, 0, 1),
+          clamp(overrideTf.opacity * beatOpacityMul * alphaScale, 0, 1),
           effStrength
         );
       };
@@ -995,6 +1153,22 @@ async function renderSceneInternal(
       if (motionDelta.echoCount > 0) {
         for (let i = motionDelta.echoCount; i >= 1; i--) {
           drawSingleTransform(i * motionDelta.echoX, i * motionDelta.echoY, motionDelta.echoOpacity / i);
+        }
+      }
+      if (motionDelta.layerEchoCount > 0) {
+        for (let i = motionDelta.layerEchoCount; i >= 1; i--) {
+          const tEcho = Math.max(clip.startTime, time - i * motionDelta.layerEchoDelay);
+          const localEcho = tEcho - clip.startTime;
+          const echoTf = getEffectiveTransform(clip, project.clips, tEcho, width, height);
+          const echoDelta = computeMotionEffectDelta(resolvedEffects, localEcho, clip.duration, effectiveAudioEnergy);
+          drawSingleTransform(
+            0,
+            0,
+            Math.pow(motionDelta.layerEchoDecay, i),
+            echoTf,
+            echoDelta,
+            Math.max(0.25, 1 + i * motionDelta.layerEchoScaleStep)
+          );
         }
       }
 

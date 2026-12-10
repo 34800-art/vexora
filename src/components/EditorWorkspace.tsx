@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   ChevronDown,
   Download,
   Film,
@@ -32,7 +33,7 @@ import { RightInspectorPanel } from './RightInspectorPanel';
 import { TimelinePanel } from './TimelinePanel';
 import { VexoraLogo } from './VexoraLogo';
 
-type MobileSheet = 'none' | 'media' | 'overlays' | 'effects' | 'filters' | 'text' | 'audio' | 'inspect';
+type MobileSheet = 'none' | 'media' | 'overlays' | 'effects' | 'filters' | 'text' | 'audio' | 'beats' | 'inspect';
 
 export const EditorWorkspace: React.FC<{
   onOpenNewProject: () => void;
@@ -63,6 +64,7 @@ export const EditorWorkspace: React.FC<{
     freezeFrameAtPlayhead,
     updateClip,
     openEditorLeftTab,
+    addBeatMarkerAtPlayhead,
     settings,
     updateSettings,
     notify,
@@ -211,6 +213,9 @@ export const EditorWorkspace: React.FC<{
       } else if (matchesBinding(e, sc.deleteClip) || (!(e.metaKey || e.ctrlKey) && e.key === 'Backspace')) {
         e.preventDefault();
         deleteClipById();
+      } else if (!(e.metaKey || e.ctrlKey) && !e.altKey && e.code === 'KeyM') {
+        e.preventDefault();
+        addBeatMarkerAtPlayhead(undefined, e.shiftKey);
       } else if (e.key === 'Escape') {
         setOpenMenu('none');
         setTrackingPickMode(false);
@@ -233,6 +238,7 @@ export const EditorWorkspace: React.FC<{
     splitClipAtPlayhead,
     freezeFrameAtPlayhead,
     deleteClipById,
+    addBeatMarkerAtPlayhead,
   ]);
 
   const startResize = (e: React.PointerEvent, axis: 'x-left' | 'x-right' | 'y-timeline') => {
@@ -353,6 +359,7 @@ export const EditorWorkspace: React.FC<{
                 ['Space', 'Play / Pause composition preview'],
                 ['Arrow Left / Right', 'Step backward or forward 1 exact frame'],
                 ['S', 'Split selected clip at playhead'],
+                ['M / Shift+M', 'Add Beat Marker / Strong Beat at playhead'],
                 ['F', 'Freeze frame toggle at playhead'],
                 ['Delete / Backspace', 'Delete selected clip'],
                 ['Shift + Click Clip', 'Select multiple clips simultaneously'],
@@ -488,7 +495,7 @@ export const EditorWorkspace: React.FC<{
           </div>
         )}
 
-        <nav className="h-16 shrink-0 border-t border-[var(--vx-border)] bg-[var(--vx-surface)] grid grid-cols-7 z-50">
+        <nav className="h-16 shrink-0 border-t border-[var(--vx-border)] bg-[var(--vx-surface)] grid grid-cols-8 z-50">
           <button onClick={() => openSheetTab('media', 'media')} className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${mobileSheet === 'media' ? 'text-violet-400' : 'text-[var(--vx-text-muted)]'}`}>
             <Film className="w-4 h-4" />
             <span>Media</span>
@@ -508,6 +515,10 @@ export const EditorWorkspace: React.FC<{
           <button onClick={() => openSheetTab('text', 'text')} className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${mobileSheet === 'text' ? 'text-violet-400' : 'text-[var(--vx-text-muted)]'}`}>
             <Type className="w-4 h-4" />
             <span>Text</span>
+          </button>
+          <button onClick={() => openSheetTab('beats', 'beats')} className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${mobileSheet === 'beats' ? 'text-rose-400' : 'text-[var(--vx-text-muted)]'}`}>
+            <Activity className="w-4 h-4" />
+            <span>Beats</span>
           </button>
           <button onClick={() => openSheetTab('inspect')} className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${mobileSheet === 'inspect' ? 'text-violet-400' : 'text-[var(--vx-text-muted)]'}`}>
             <Sliders className="w-4 h-4" />
@@ -750,6 +761,15 @@ export const EditorWorkspace: React.FC<{
             >
               <Wand2 className="w-3.5 h-3.5" />
               <span>Transitions</span>
+            </button>
+            <button
+              data-tutorial-target="toolbar-beats-btn"
+              onClick={() => openLeftSection('beats')}
+              title="Open Free Auto Beat Detection & Beat Sync Studio"
+              className="min-h-[32px] px-2.5 rounded-lg bg-[var(--vx-surface-2)] hover:border-rose-500 border border-[var(--vx-border)] text-xs font-semibold inline-flex items-center gap-1 text-rose-300"
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span>Beats</span>
             </button>
           </div>
         </div>

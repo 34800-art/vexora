@@ -5,7 +5,10 @@ export interface EffectRenderContext {
   time: number; // local clip time in seconds
   duration: number;
   audioEnergy: number; // 0..1 normalized audio amplitude
+  beatPulse?: number; // 0..1 rhythmic beat trigger energy
   lutData?: Lut3D | null;
+  backgroundCanvas?: HTMLCanvasElement | null;
+  resolveLayerCanvas?: (clipId: string) => HTMLCanvasElement | null;
 }
 
 export interface MotionTransformDelta {
@@ -20,6 +23,16 @@ export interface MotionTransformDelta {
   echoX: number;
   echoY: number;
   echoOpacity: number;
+  layerEchoCount: number;
+  layerEchoDelay: number;
+  layerEchoDecay: number;
+  layerEchoScaleStep: number;
+  layerEchoTint: string;
+  followClipId: string;
+  followStrength: number;
+  followOffsetX: number;
+  followOffsetY: number;
+  followMatchScale: boolean;
 }
 
 let _scratchA: HTMLCanvasElement | null = null;
@@ -69,6 +82,16 @@ export function computeMotionEffectDelta(
     echoX: 0,
     echoY: 0,
     echoOpacity: 0.45,
+    layerEchoCount: 0,
+    layerEchoDelay: 0.08,
+    layerEchoDecay: 0.68,
+    layerEchoScaleStep: -0.03,
+    layerEchoTint: '#a855f7',
+    followClipId: '',
+    followStrength: 1,
+    followOffsetX: 0,
+    followOffsetY: 0,
+    followMatchScale: false,
   };
 
   for (const eff of effects) {
@@ -236,6 +259,107 @@ export function computeMotionEffectDelta(
       delta.dy += numParam(p, 'positionY', 0);
       delta.dRotation += numParam(p, 'rotateZ', 0);
       delta.dScale *= clamp(numParam(p, 'scale', 100) / 100, 0.2, 3);
+    } else if (id === 'orbit-motion') {
+      const rx = numParam(p, 'radiusX', 90);
+      const ry = numParam(p, 'radiusY', 55);
+      const spd = numParam(p, 'speed', 0.8);
+      const phase = (numParam(p, 'phase', 0) * Math.PI) / 180;
+      const ang = phase + time * spd * Math.PI * 2;
+      delta.dx += Math.cos(ang) * rx;
+      delta.dy += Math.sin(ang) * ry;
+      if (boolParam(p, 'autoBank', false)) {
+        delta.dRotation += (Math.atan2(Math.cos(ang) * ry, -Math.sin(ang) * rx) * 180) / Math.PI * 0.25;
+      }
+    } else if (id === 'spiral-motion') {
+      const maxR = numParam(p, 'maxRadius', 160);
+      const turns = numParam(p, 'turns', 2.5);
+      const dir = strParam(p, 'direction', 'inward');
+      const spinMatch = numParam(p, 'spinMatch', 35);
+      const prog = clamp(time / Math.max(0.25, duration), 0, 1);
+      const r = dir === 'inward' ? lerp(maxR, 0, prog) : lerp(0, maxR, prog);
+      const theta = prog * turns * Math.PI * 2;
+      delta.dx += Math.cos(theta) * r;
+      delta.dy += Math.sin(theta) * r;
+      delta.dRotation += prog * spinMatch;
+    } else if (id === 'follow-path') {
+      const shape = strParam(p, 'pathShape', 'figure8');
+      const wAmt = numParam(p, 'widthAmt', 140);
+      const hAmt = numParam(p, 'heightAmt', 80);
+      const spd = numParam(p, 'speed', 0.6);
+      const orient = boolParam(p, 'orientToPath', false);
+      const samplePos = (tVal: number): [number, number] => {
+        const u = tVal * spd * Math.PI * 2;
+        if (shape === 'arc') {
+          const cyc = (Math.sin(u * 0.5) + 1) * 0.5;
+          return [lerp(-wAmt, wAmt, cyc), -Math.sin(cyc * Math.PI) * hAmt];
+        }
+        if (shape === 'loop') {
+          return [(Math.cos(u) + 0.45 * Math.cos(u * 2)) * wAmt * 0.68, (Math.sin(u) - 0.45 * Math.sin(u * 2)) * hAmt * 0.68];
+        }
+        if (shape === 'diamond') {
+          const ph = ((tVal * spd) % 1 + 1) % 1;
+          if (ph < 0.25) { const s = ph * 4; return [lerp(0, wAmt, s), lerp(-hAmt, 0, s)]; }
+          if (ph < 0.5) { const s = (ph - 0.25) * 4; return [lerp(wAmt, 0, s), lerp(0, hAmt, s)]; }
+          if (ph < 0.75) { const s = (ph - 0.5) * 4; return [lerp(0, -wAmt, s), lerp(hAmt, 0, s)]; }
+          const s = (ph - 0.75) * 4; return [lerp(-wAmt, 0, s), lerp(0, -hAmt, s)];
+        }
+        return [Math.sin(u) * wAmt, Math.sin(u * 2) * hAmt * 0.65];
+      };
+      const [px, py] = samplePos(time);
+      delta.dx += px;
+      delta.dy += py;
+      if (orient) {
+        const [nx, ny] = samplePos(time + 0.02);
+        delta.dRotation += ((Math.atan2(ny - py, nx - px) * 180) / Math.PI) * 0.45;
+      }
+    } else if (id === 'morph-shape') {
+      const amt = numParam(p, 'morphAmount', 48) / 100;
+      const spd = numParam(p, 'speed', 1.4);
+      const pulse = Math.sin(time * spd * Math.PI * 2) * 0.06 * amt;
+      delta.dScale *= 1 + pulse;
+    } else if (id === 'perspective-zoom') {
+      const z0 = numParam(p, 'startZoom', 85) / 100;
+      const z1 = numParam(p, 'endZoom', 155) / 100;
+      const curve = Math.max(0.5, numParam(p, 'curve', 2.2));
+      const tilt = numParam(p, 'subtleTilt', 3);
+      const prog = clamp(time / Math.max(0.25, duration), 0, 1);
+      const e = Math.pow(prog, curve);
+      delta.dScale *= lerp(z0, z1, e);
+      delta.dRotation += tilt * e;
+    } else if (id === 'wave-motion') {
+      const ax = numParam(p, 'ampX', 32);
+      const ay = numParam(p, 'ampY', 24);
+      const tilt = numParam(p, 'tilt', 4.5);
+      const f = numParam(p, 'frequency', 0.9);
+      delta.dx += Math.sin(time * f * Math.PI * 2) * ax;
+      delta.dy += Math.cos(time * f * 1.35 * Math.PI * 2) * ay;
+      delta.dRotation += Math.sin(time * f * 0.85 * Math.PI * 2) * tilt;
+    } else if (id === 'spring-motion') {
+      const stiff = numParam(p, 'stiffness', 14);
+      const damp = numParam(p, 'damping', 3.8);
+      const entryScale = numParam(p, 'entryScale', 38) / 100;
+      const entryY = numParam(p, 'entryY', 110);
+      const rep = numParam(p, 'repeatSec', 0);
+      const localT = rep > 0.1 ? time % rep : time;
+      const env = Math.exp(-damp * localT) * Math.cos(stiff * localT);
+      delta.dy -= entryY * env;
+      delta.dScale *= clamp(1 - entryScale * env, 0.25, 2.8);
+    } else if (id === 'follow-object') {
+      delta.followClipId = strParam(p, 'targetClipId', '');
+      delta.followStrength = numParam(p, 'followStrength', 100) / 100;
+      delta.followOffsetX = numParam(p, 'offsetX', 0);
+      delta.followOffsetY = numParam(p, 'offsetY', -60);
+      delta.followMatchScale = boolParam(p, 'matchScale', false);
+    } else if (id === 'layer-echo') {
+      delta.layerEchoCount = Math.round(numParam(p, 'echoCount', 5));
+      delta.layerEchoDelay = numParam(p, 'delaySec', 0.08);
+      delta.layerEchoDecay = numParam(p, 'decay', 68) / 100;
+      delta.layerEchoScaleStep = numParam(p, 'scaleStep', -3) / 100;
+      delta.layerEchoTint = strParam(p, 'tint', '#a855f7');
+    } else if (id === 'shape-morph-typography') {
+      const stretch = numParam(p, 'stretch', 22) / 100;
+      const spd = numParam(p, 'speed', 2.0);
+      delta.dScale *= 1 + Math.sin(time * spd * Math.PI * 2) * stretch * 0.25;
     }
   }
 
@@ -515,7 +639,8 @@ export function applyEffectsToCanvas(
         'impact-shake', 'earthquake', 'micro-shake', 'cinematic-camera',
         'bounce', 'wiggle', 'jitter', 'motion-trails', 'motion-echo',
         'smooth-zoom', '3d-rotation', '3d-transform', 'posterize-time',
-        'audio-reactive-pulse',
+        'audio-reactive-pulse', 'orbit-motion', 'spiral-motion', 'follow-path',
+        'perspective-zoom', 'wave-motion', 'spring-motion', 'follow-object', 'layer-echo',
       ].includes(id)
     ) {
       continue;
@@ -1269,6 +1394,797 @@ export function applyEffectsToCanvas(
       continue;
     }
 
+    // ============= FREE ENVIRONMENT EFFECTS (PART A) =============
+    if (id === 'aurora-lights') {
+      const intensity = numParam(p, 'intensity', 68) / 100;
+      const spd = numParam(p, 'speed', 1.1);
+      const curtains = clamp(Math.round(numParam(p, 'curtains', 4)), 2, 8);
+      const hPos = (numParam(p, 'heightPos', 32) / 100) * h;
+      const colA = hexToRgb(strParam(p, 'primaryColor', '#22d3ee'));
+      const colB = hexToRgb(strParam(p, 'secondaryColor', '#a855f7'));
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let b = 0; b < curtains; b++) {
+        const phase = b * 1.4 + ctxInfo.time * spd;
+        const bandY = hPos + Math.sin(phase * 0.7) * h * 0.08 + b * h * 0.035;
+        const bandH = h * (0.22 + (b % 2) * 0.09);
+        const mix = b / Math.max(1, curtains - 1);
+        const cr = Math.round(lerp(colA.r, colB.r, mix));
+        const cg = Math.round(lerp(colA.g, colB.g, mix));
+        const cb = Math.round(lerp(colA.b, colB.b, mix));
+        const g = ctx.createLinearGradient(0, bandY - bandH, 0, bandY + bandH * 0.4);
+        g.addColorStop(0, `rgba(${cr},${cg},${cb},0)`);
+        g.addColorStop(0.6, `rgba(${cr},${cg},${cb},${clamp(0.32 * intensity, 0, 0.85).toFixed(2)})`);
+        g.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.moveTo(0, bandY + bandH * 0.4);
+        const steps = 16;
+        for (let s = 0; s <= steps; s++) {
+          const sx = (s / steps) * w;
+          const wave = Math.sin(s * 0.55 + phase) * h * 0.075 + Math.cos(s * 0.95 - phase * 1.3) * h * 0.035;
+          ctx.lineTo(sx, bandY + wave);
+        }
+        ctx.lineTo(w, bandY + bandH * 0.4);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'underwater-light') {
+      const causticsAmt = numParam(p, 'caustics', 65) / 100;
+      const scale = Math.max(12, numParam(p, 'scale', 45));
+      const spd = numParam(p, 'speed', 1.2);
+      const tintAmt = numParam(p, 'depthTint', 38) / 100;
+      const lCol = hexToRgb(strParam(p, 'lightColor', '#38bdf8'));
+
+      if (tintAmt > 0.01) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.fillStyle = `rgba(${Math.round(lerp(255, 80, tintAmt))},${Math.round(lerp(255, 200, tintAmt))},255,1)`;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+      }
+
+      const scratch = getScratch('A', w, h);
+      const sctx = scratch.getContext('2d')!;
+      sctx.clearRect(0, 0, w, h);
+      const caImg = sctx.createImageData(w, h);
+      const cd = caImg.data;
+      const tPhase = ctxInfo.time * spd * 1.6;
+      const step = w * h > 300 * 200 ? 2 : 1;
+      for (let y = 0; y < h; y += step) {
+        for (let x = 0; x < w; x += step) {
+          const nx = x / scale;
+          const ny = y / scale;
+          const v1 = Math.sin(nx * 2.1 + tPhase + Math.sin(ny * 1.7 - tPhase * 0.8));
+          const v2 = Math.cos(ny * 2.3 - tPhase * 1.1 + Math.cos(nx * 1.5 + tPhase * 0.6));
+          const ridge = Math.pow(clamp(1 - Math.abs(v1 + v2) * 0.65, 0, 1), 3.2);
+          const a = Math.round(ridge * 210 * causticsAmt);
+          for (let oy = 0; oy < step && y + oy < h; oy++) {
+            for (let ox = 0; ox < step && x + ox < w; ox++) {
+              const di = ((y + oy) * w + (x + ox)) * 4;
+              cd[di] = lCol.r; cd[di + 1] = lCol.g; cd[di + 2] = lCol.b; cd[di + 3] = a;
+            }
+          }
+        }
+      }
+      sctx.putImageData(caImg, 0, 0);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.drawImage(scratch, 0, 0);
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'fireflies') {
+      const count = clamp(Math.round(numParam(p, 'count', 28)), 4, 90);
+      const sz = numParam(p, 'size', 10) * Math.max(0.4, w / 640);
+      const spd = numParam(p, 'speed', 1.0);
+      const pulseR = numParam(p, 'pulseRate', 1.8);
+      const col = hexToRgb(strParam(p, 'color', '#fde047'));
+      const op = numParam(p, 'opacity', 85) / 100;
+      const rng = seededRandom(511);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < count; i++) {
+        const bx = rng() * w;
+        const by = rng() * h;
+        const ph = rng() * Math.PI * 2;
+        const fx = ((bx + Math.sin(ctxInfo.time * spd * 0.7 + ph) * 38 + ctxInfo.time * 12 * spd * (rng() - 0.5)) % w + w) % w;
+        const fy = ((by + Math.cos(ctxInfo.time * spd * 0.85 + ph * 1.3) * 26) % h + h) % h;
+        const pulse = (0.25 + 0.75 * (0.5 + 0.5 * Math.sin(ctxInfo.time * pulseR * Math.PI + ph * 3))) * op;
+        const rad = sz * (0.65 + rng() * 0.7);
+        const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, rad);
+        g.addColorStop(0, `rgba(255,255,255,${pulse.toFixed(2)})`);
+        g.addColorStop(0.3, `rgba(${col.r},${col.g},${col.b},${(pulse * 0.85).toFixed(2)})`);
+        g.addColorStop(1, `rgba(${col.r},${col.g},${col.b},0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(fx, fy, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'falling-leaves') {
+      const density = clamp(Math.round(numParam(p, 'density', 26)), 4, 80);
+      const sz = numParam(p, 'size', 16) * Math.max(0.38, w / 640);
+      const spd = numParam(p, 'fallSpeed', 1.0);
+      const sway = numParam(p, 'windSway', 42);
+      const colA = strParam(p, 'leafColorA', '#ea580c');
+      const colB = strParam(p, 'leafColorB', '#eab308');
+      const rng = seededRandom(823);
+      ctx.save();
+      for (let i = 0; i < density; i++) {
+        const bx = rng() * w;
+        const by = rng() * h;
+        const depth = 0.6 + rng() * 0.75;
+        const vy = (45 + rng() * 55) * spd * depth;
+        const ph = rng() * Math.PI * 2;
+        const lx = ((bx + Math.sin(ctxInfo.time * 1.8 + ph) * sway * 0.65 + ctxInfo.time * 18) % (w + 40) + (w + 40)) % (w + 40) - 20;
+        const ly = ((by + ctxInfo.time * vy) % (h + 40)) - 20;
+        const rot = ctxInfo.time * (1.2 + rng() * 1.5) + ph;
+        const sc = sz * depth * 0.55;
+        ctx.save();
+        ctx.translate(lx, ly);
+        ctx.rotate(rot);
+        ctx.scale(1, 0.6 + 0.4 * Math.cos(ctxInfo.time * 2.5 + ph));
+        ctx.fillStyle = i % 2 === 0 ? colA : colB;
+        ctx.beginPath();
+        ctx.moveTo(0, -sc);
+        ctx.quadraticCurveTo(sc * 0.9, 0, 0, sc);
+        ctx.quadraticCurveTo(-sc * 0.9, 0, 0, -sc);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'snowfall') {
+      const density = clamp(Math.round(numParam(p, 'density', 65)), 10, 180);
+      const flakeSize = numParam(p, 'flakeSize', 4.5) * Math.max(0.4, w / 640);
+      const spd = numParam(p, 'speed', 1.0);
+      const windRad = (numParam(p, 'wind', 22) * Math.PI) / 180;
+      const op = numParam(p, 'opacity', 80) / 100;
+      const rng = seededRandom(909);
+      ctx.save();
+      for (let i = 0; i < density; i++) {
+        const bx = rng() * w;
+        const by = rng() * h;
+        const layer = 0.4 + rng() * 0.9;
+        const vy = (42 + rng() * 64) * spd * layer;
+        const vx = Math.tan(windRad) * vy + Math.sin(ctxInfo.time * 1.6 + i) * 14;
+        const sx = ((bx + vx * ctxInfo.time) % w + w) % w;
+        const sy = ((by + vy * ctxInfo.time) % h + h) % h;
+        const rad = Math.max(1, flakeSize * layer * (0.45 + rng() * 0.6));
+        ctx.globalAlpha = clamp((0.3 + layer * 0.55) * op, 0.1, 1);
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(sx, sy, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'rain-overlay') {
+      const density = clamp(Math.round(numParam(p, 'density', 85)), 10, 220);
+      const len = numParam(p, 'streakLength', 28) * Math.max(0.45, h / 540);
+      const ang = (numParam(p, 'angle', 14) * Math.PI) / 180;
+      const spd = numParam(p, 'speed', 1.8);
+      const op = numParam(p, 'opacity', 65) / 100;
+      const rng = seededRandom(331);
+      ctx.save();
+      ctx.strokeStyle = `rgba(219,234,254,${clamp(0.55 * op, 0.08, 0.9).toFixed(2)})`;
+      for (let i = 0; i < density; i++) {
+        const bx = rng() * w;
+        const by = rng() * h;
+        const depth = 0.55 + rng() * 0.85;
+        const vy = 420 * spd * depth;
+        const vx = -Math.sin(ang) * vy;
+        const rx = ((bx + vx * ctxInfo.time) % w + w) % w;
+        const ry = ((by + vy * ctxInfo.time) % h + h) % h;
+        const sLen = len * depth;
+        ctx.lineWidth = Math.max(0.8, 1.3 * depth);
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - Math.sin(ang) * sLen, ry + Math.cos(ang) * sLen);
+        ctx.stroke();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'cloud-shadows') {
+      const dark = numParam(p, 'darkness', 45) / 100;
+      const scale = Math.max(20, numParam(p, 'scale', 75));
+      const spd = numParam(p, 'speed', 0.8);
+      const ang = (numParam(p, 'angle', 20) * Math.PI) / 180;
+      const soft = numParam(p, 'softness', 55) / 100;
+      const driftX = Math.cos(ang) * ctxInfo.time * spd * 0.45;
+      const driftY = Math.sin(ang) * ctxInfo.time * spd * 0.45;
+      const imgC = ctx.getImageData(0, 0, w, h);
+      const dC = imgC.data;
+      const step = w * h > 320 * 200 ? 2 : 1;
+      for (let y = 0; y < h; y += step) {
+        for (let x = 0; x < w; x += step) {
+          const n = fbm2D(x / scale + driftX, y / scale + driftY, 3, 29);
+          const shade = clamp((n - 0.35) * (1 + soft * 1.4), 0, 1);
+          const mul = 1 - dark * (1 - shade);
+          for (let oy = 0; oy < step && y + oy < h; oy++) {
+            for (let ox = 0; ox < step && x + ox < w; ox++) {
+              const idx = ((y + oy) * w + (x + ox)) * 4;
+              dC[idx] *= mul; dC[idx + 1] *= mul; dC[idx + 2] *= mul;
+            }
+          }
+        }
+      }
+      ctx.putImageData(imgC, 0, 0);
+      continue;
+    }
+
+    // ============= FREE PARTICLES (PART C) =============
+    if (id === 'particle-explosion') {
+      const count = clamp(Math.round(numParam(p, 'count', 70)), 10, 180);
+      const spread = (numParam(p, 'spread', 85) / 100) * Math.min(w, h) * 0.65;
+      const grav = numParam(p, 'gravity', 35);
+      const spd = numParam(p, 'speed', 1.2);
+      const colA = hexToRgb(strParam(p, 'colorA', '#fef08a'));
+      const colB = hexToRgb(strParam(p, 'colorB', '#f97316'));
+      const prog = ((ctxInfo.time * spd * 0.75) % 1 + 1) % 1;
+      const rng = seededRandom(614);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < count; i++) {
+        const ang = rng() * Math.PI * 2;
+        const vel = (0.3 + rng() * 0.9) * spread;
+        const dragProg = 1 - Math.pow(1 - prog, 2.2);
+        const px = w / 2 + Math.cos(ang) * vel * dragProg;
+        const py = h / 2 + Math.sin(ang) * vel * dragProg + grav * prog * prog * 1.6;
+        const fade = clamp(1 - prog * 0.95, 0, 1);
+        const r = clamp((1 - prog * 0.6) * (2.5 + rng() * 4) * (w / 640), 1, 14);
+        const rr = Math.round(lerp(colA.r, colB.r, prog));
+        const gg = Math.round(lerp(colA.g, colB.g, prog));
+        const bb = Math.round(lerp(colA.b, colB.b, prog));
+        ctx.globalAlpha = fade;
+        ctx.fillStyle = `rgb(${rr},${gg},${bb})`;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'particle-trails') {
+      const ribbons = clamp(Math.round(numParam(p, 'ribbons', 18)), 4, 45);
+      const tail = clamp(Math.round(numParam(p, 'trailLength', 14)), 4, 30);
+      const spd = numParam(p, 'speed', 1.4);
+      const sz = numParam(p, 'size', 4.5) * Math.max(0.45, w / 640);
+      const col = hexToRgb(strParam(p, 'color', '#38bdf8'));
+      const rng = seededRandom(733);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < ribbons; i++) {
+        const freqX = 0.7 + rng() * 1.1;
+        const freqY = 0.6 + rng() * 1.2;
+        const ph = rng() * Math.PI * 2;
+        for (let s = tail - 1; s >= 0; s--) {
+          const tt = ctxInfo.time * spd - s * 0.032;
+          const px = w * 0.5 + Math.sin(tt * freqX + ph) * w * 0.38;
+          const py = h * 0.5 + Math.cos(tt * freqY + ph * 1.4) * h * 0.36;
+          const frac = 1 - s / tail;
+          ctx.globalAlpha = frac * 0.8;
+          ctx.fillStyle = `rgb(${col.r},${col.g},${col.b})`;
+          ctx.beginPath();
+          ctx.arc(px, py, Math.max(0.8, sz * frac), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'energy-orbs') {
+      const orbs = clamp(Math.round(numParam(p, 'orbs', 8)), 2, 24);
+      const rad = (numParam(p, 'radius', 36) / 100) * Math.min(w, h) * 0.5;
+      const orbSz = numParam(p, 'orbSize', 18) * Math.max(0.4, w / 640);
+      const spd = numParam(p, 'speed', 1.2);
+      const colA = hexToRgb(strParam(p, 'colorA', '#a855f7'));
+      const colB = hexToRgb(strParam(p, 'colorB', '#22d3ee'));
+      const pulseBoost = 1 + (ctxInfo.beatPulse ?? ctxInfo.audioEnergy ?? 0) * 0.45;
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < orbs; i++) {
+        const a = (i / orbs) * Math.PI * 2 + ctxInfo.time * spd * (i % 2 === 0 ? 1 : -0.7);
+        const ox = w / 2 + Math.cos(a) * rad * (1 + 0.18 * Math.sin(ctxInfo.time * 2 + i));
+        const oy = h / 2 + Math.sin(a) * rad * 0.65;
+        const c = i % 2 === 0 ? colA : colB;
+        const r = orbSz * pulseBoost;
+        const g = ctx.createRadialGradient(ox, oy, 0, ox, oy, r);
+        g.addColorStop(0, '#ffffff');
+        g.addColorStop(0.35, `rgba(${c.r},${c.g},${c.b},0.9)`);
+        g.addColorStop(1, `rgba(${c.r},${c.g},${c.b},0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(ox, oy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'electric-arcs') {
+      const bolts = clamp(Math.round(numParam(p, 'bolts', 4)), 1, 12);
+      const jag = (numParam(p, 'jaggedness', 45) / 100) * Math.min(w, h) * 0.14;
+      const thick = numParam(p, 'thickness', 2.4) * Math.max(0.45, w / 640);
+      const rate = numParam(p, 'flickerRate', 18);
+      const col = strParam(p, 'color', '#60a5fa');
+      const rng = seededRandom(99 + Math.floor(ctxInfo.time * rate) * 13);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let b = 0; b < bolts; b++) {
+        const y0 = (0.15 + rng() * 0.7) * h;
+        const y1 = (0.15 + rng() * 0.7) * h;
+        const x0 = b % 2 === 0 ? 0 : rng() * w * 0.25;
+        const x1 = b % 2 === 0 ? w : w * (0.75 + rng() * 0.25);
+        const segs = 14;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        for (let s = 1; s < segs; s++) {
+          const f = s / segs;
+          ctx.lineTo(lerp(x0, x1, f) + (rng() - 0.5) * jag * 0.4, lerp(y0, y1, f) + (rng() - 0.5) * jag);
+        }
+        ctx.lineTo(x1, y1);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = thick * 3.2;
+        ctx.globalAlpha = 0.35;
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = thick;
+        ctx.globalAlpha = 0.95;
+        ctx.stroke();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'magic-dust') {
+      const count = clamp(Math.round(numParam(p, 'count', 45)), 10, 140);
+      const sz = numParam(p, 'size', 8) * Math.max(0.4, w / 640);
+      const tw = numParam(p, 'twinkleSpeed', 2.4);
+      const drift = numParam(p, 'drift', 1.0);
+      const col = strParam(p, 'color', '#f5d0fe');
+      const rng = seededRandom(427);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < count; i++) {
+        const px = ((rng() * w + Math.sin(ctxInfo.time * 1.1 + i) * 18) % w + w) % w;
+        const py = ((rng() * h - ctxInfo.time * (18 + rng() * 24) * drift) % h + h) % h;
+        const twk = 0.25 + 0.75 * Math.abs(Math.sin(ctxInfo.time * tw + i * 1.7));
+        const r = sz * (0.4 + rng() * 0.7) * twk;
+        ctx.globalAlpha = twk;
+        ctx.fillStyle = i % 3 === 0 ? '#ffffff' : col;
+        ctx.beginPath();
+        ctx.moveTo(px, py - r);
+        ctx.lineTo(px + r * 0.25, py - r * 0.25);
+        ctx.lineTo(px + r, py);
+        ctx.lineTo(px + r * 0.25, py + r * 0.25);
+        ctx.lineTo(px, py + r);
+        ctx.lineTo(px - r * 0.25, py + r * 0.25);
+        ctx.lineTo(px - r, py);
+        ctx.lineTo(px - r * 0.25, py - r * 0.25);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'bubble-field') {
+      const count = clamp(Math.round(numParam(p, 'count', 24)), 5, 75);
+      const maxSz = numParam(p, 'maxSize', 34) * Math.max(0.35, w / 640);
+      const spd = numParam(p, 'speed', 1.1);
+      const op = numParam(p, 'opacity', 72) / 100;
+      const tint = hexToRgb(strParam(p, 'tint', '#7dd3fc'));
+      const rng = seededRandom(556);
+      ctx.save();
+      for (let i = 0; i < count; i++) {
+        const bx = rng() * w;
+        const by = rng() * h;
+        const rad = Math.max(4, (0.3 + rng() * 0.7) * maxSz * 0.5);
+        const rise = (28 + rng() * 44) * spd;
+        const px = ((bx + Math.sin(ctxInfo.time * 1.5 + i) * 16) % w + w) % w;
+        const py = ((by - ctxInfo.time * rise) % (h + rad * 2) + (h + rad * 2)) % (h + rad * 2) - rad;
+        ctx.globalAlpha = op * 0.75;
+        ctx.strokeStyle = `rgba(${tint.r},${tint.g},${tint.b},0.85)`;
+        ctx.lineWidth = Math.max(1, rad * 0.12);
+        ctx.beginPath();
+        ctx.arc(px, py, rad, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = `rgba(${tint.r},${tint.g},${tint.b},0.12)`;
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.8)';
+        ctx.beginPath();
+        ctx.arc(px - rad * 0.35, py - rad * 0.35, Math.max(1.2, rad * 0.2), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'smoke-trails') {
+      const count = clamp(Math.round(numParam(p, 'density', 32)), 8, 80);
+      const spread = numParam(p, 'spread', 45) / 100;
+      const spd = numParam(p, 'speed', 0.9);
+      const op = numParam(p, 'opacity', 48) / 100;
+      const col = hexToRgb(strParam(p, 'color', '#cbd5e1'));
+      const rng = seededRandom(812);
+      ctx.save();
+      for (let i = 0; i < count; i++) {
+        const life = ((ctxInfo.time * spd * 0.35 + rng()) % 1 + 1) % 1;
+        const px = w * 0.5 + Math.sin(life * 5 + i) * w * 0.32 * spread + (rng() - 0.5) * w * 0.28;
+        const py = h * (0.95 - life * 0.95);
+        const rad = (14 + life * 48) * Math.max(0.4, w / 640);
+        const a = Math.sin(life * Math.PI) * op * 0.45;
+        const g = ctx.createRadialGradient(px, py, 0, px, py, rad);
+        g.addColorStop(0, `rgba(${col.r},${col.g},${col.b},${a.toFixed(2)})`);
+        g.addColorStop(1, `rgba(${col.r},${col.g},${col.b},0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(px, py, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'star-field') {
+      const stars = clamp(Math.round(numParam(p, 'stars', 120)), 25, 320);
+      const warp = numParam(p, 'warpSpeed', 1.4);
+      const streak = numParam(p, 'streakLength', 35) / 100;
+      const cx = (numParam(p, 'centerX', 50) / 100) * w;
+      const cy = (numParam(p, 'centerY', 50) / 100) * h;
+      const col = strParam(p, 'starColor', '#e0f2fe');
+      const rng = seededRandom(1203);
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.strokeStyle = col;
+      ctx.fillStyle = col;
+      for (let i = 0; i < stars; i++) {
+        const sx = (rng() - 0.5) * 2.2;
+        const sy = (rng() - 0.5) * 2.2;
+        const z0 = rng();
+        const z = ((z0 - ctxInfo.time * warp * 0.45) % 1 + 1) % 1;
+        const depth = Math.max(0.05, z);
+        const px = cx + (sx / depth) * w * 0.35;
+        const py = cy + (sy / depth) * h * 0.35;
+        if (px < -10 || px > w + 10 || py < -10 || py > h + 10) continue;
+        const bright = 1 - depth;
+        ctx.globalAlpha = clamp(bright, 0.1, 1);
+        if (streak > 0.05) {
+          const prevD = Math.min(1, depth + 0.06 * streak * warp);
+          const ox = cx + (sx / prevD) * w * 0.35;
+          const oy = cy + (sy / prevD) * h * 0.35;
+          ctx.lineWidth = Math.max(0.8, bright * 2.2);
+          ctx.beginPath();
+          ctx.moveTo(ox, oy);
+          ctx.lineTo(px, py);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(px, py, Math.max(0.8, bright * 2.4), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+      continue;
+    }
+
+    // ============= FREE TEXT & GRAPHICS EFFECTS (PART E) =============
+    if (id === 'animated-gradient-text') {
+      const c1 = strParam(p, 'color1', '#f43f5e');
+      const c2 = strParam(p, 'color2', '#a855f7');
+      const c3 = strParam(p, 'color3', '#38bdf8');
+      const ang = (numParam(p, 'angle', 35) * Math.PI) / 180;
+      const spd = numParam(p, 'speed', 1.4);
+      const op = numParam(p, 'opacity', 88) / 100;
+      const shift = Math.sin(ctxInfo.time * spd * 2) * w * 0.35;
+      const grad = ctx.createLinearGradient(
+        w / 2 - Math.cos(ang) * w * 0.55 + shift,
+        h / 2 - Math.sin(ang) * h * 0.55,
+        w / 2 + Math.cos(ang) * w * 0.55 + shift,
+        h / 2 + Math.sin(ang) * h * 0.55
+      );
+      grad.addColorStop(0, c1);
+      grad.addColorStop(0.5, c2);
+      grad.addColorStop(1, c3);
+      ctx.save();
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.globalAlpha = op;
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+      continue;
+    }
+
+    if (id === '3d-extruded-text') {
+      const depth = clamp(Math.round(numParam(p, 'depth', 18) * Math.max(0.35, w / 640)), 2, 48);
+      const ang = (numParam(p, 'angle', 135) * Math.PI) / 180;
+      const wallCol = hexToRgb(strParam(p, 'extrudeColor', '#4c1d95'));
+      const rimCol = hexToRgb(strParam(p, 'highlightTint', '#a855f7'));
+      const shadeAmt = numParam(p, 'shadowShade', 70) / 100;
+      const dx = Math.cos(ang);
+      const dy = Math.sin(ang);
+
+      const srcCopy = getScratch('A', w, h);
+      const sctx = srcCopy.getContext('2d')!;
+      sctx.clearRect(0, 0, w, h);
+      sctx.drawImage(canvas, 0, 0);
+
+      const tintSlice = getScratch('B', w, h);
+      const tctx = tintSlice.getContext('2d')!;
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-over';
+      for (let d = 1; d <= depth; d++) {
+        const f = d / depth;
+        const shade = 1 - f * shadeAmt * 0.65;
+        const r = Math.round(lerp(rimCol.r, wallCol.r, clamp(f * 2.2, 0, 1)) * shade);
+        const g = Math.round(lerp(rimCol.g, wallCol.g, clamp(f * 2.2, 0, 1)) * shade);
+        const b = Math.round(lerp(rimCol.b, wallCol.b, clamp(f * 2.2, 0, 1)) * shade);
+        tctx.clearRect(0, 0, w, h);
+        tctx.globalCompositeOperation = 'source-over';
+        tctx.drawImage(srcCopy, 0, 0);
+        tctx.globalCompositeOperation = 'source-in';
+        tctx.fillStyle = `rgb(${r},${g},${b})`;
+        tctx.fillRect(0, 0, w, h);
+        ctx.drawImage(tintSlice, dx * d, dy * d);
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'shape-morph-typography') {
+      const ripple = numParam(p, 'ripple', 14) * Math.max(0.35, w / 640);
+      const spd = numParam(p, 'speed', 2.0);
+      const srcCopy = getScratch('A', w, h);
+      srcCopy.getContext('2d')!.clearRect(0, 0, w, h);
+      srcCopy.getContext('2d')!.drawImage(canvas, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const strips = Math.min(h, 64);
+      const sh = h / strips;
+      for (let s = 0; s < strips; s++) {
+        const sy = s * sh;
+        const ox = Math.sin((s / strips) * Math.PI * 3 + ctxInfo.time * spd * 3) * ripple;
+        ctx.drawImage(srcCopy, 0, sy, w, sh + 0.5, ox, sy, w, sh + 0.5);
+      }
+      continue;
+    }
+
+    if (id === 'animated-border') {
+      const style = strParam(p, 'style', 'neon-chase');
+      const thick = numParam(p, 'thickness', 6) * Math.max(0.45, w / 640);
+      const inset = numParam(p, 'inset', 12) * Math.max(0.45, w / 640);
+      const radius = numParam(p, 'radius', 16) * Math.max(0.45, w / 640);
+      const spd = numParam(p, 'speed', 1.6);
+      const colA = strParam(p, 'colorA', '#8b5cf6');
+      const colB = strParam(p, 'colorB', '#38bdf8');
+      const bx = inset;
+      const by = inset;
+      const bw = Math.max(8, w - inset * 2);
+      const bh = Math.max(8, h - inset * 2);
+      const angle = ctxInfo.time * spd * 2.2;
+      const g = ctx.createLinearGradient(
+        w / 2 + Math.cos(angle) * bw * 0.6,
+        h / 2 + Math.sin(angle) * bh * 0.6,
+        w / 2 - Math.cos(angle) * bw * 0.6,
+        h / 2 - Math.sin(angle) * bh * 0.6
+      );
+      g.addColorStop(0, colA);
+      g.addColorStop(0.5, colB);
+      g.addColorStop(1, colA);
+      ctx.save();
+      ctx.strokeStyle = g;
+      ctx.lineWidth = thick;
+      ctx.shadowColor = colB;
+      ctx.shadowBlur = thick * 2;
+      if (style === 'brackets') {
+        const arm = Math.min(bw, bh) * 0.22;
+        ctx.beginPath();
+        ctx.moveTo(bx, by + arm); ctx.lineTo(bx, by); ctx.lineTo(bx + arm, by);
+        ctx.moveTo(bx + bw - arm, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + arm);
+        ctx.moveTo(bx + bw, by + bh - arm); ctx.lineTo(bx + bw, by + bh); ctx.lineTo(bx + bw - arm, by + bh);
+        ctx.moveTo(bx + arm, by + bh); ctx.lineTo(bx, by + bh); ctx.lineTo(bx, by + bh - arm);
+        ctx.stroke();
+      } else {
+        if (style === 'dashed') {
+          ctx.setLineDash([thick * 3, thick * 2]);
+          ctx.lineDashOffset = -ctxInfo.time * spd * 60;
+        }
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, radius);
+        ctx.stroke();
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'morph-shape') {
+      const amt = numParam(p, 'morphAmount', 48) / 100;
+      const spd = numParam(p, 'speed', 1.4);
+      const targetShape = strParam(p, 'targetShape', 'pill-circle');
+      const maskC = getScratch('B', w, h);
+      const mctx = maskC.getContext('2d')!;
+      mctx.clearRect(0, 0, w, h);
+      mctx.fillStyle = '#ffffff';
+      const morphT = 0.5 + 0.5 * Math.sin(ctxInfo.time * spd * Math.PI);
+      const rad = lerp(0, Math.min(w, h) * 0.48, amt * morphT);
+      mctx.beginPath();
+      if (targetShape === 'blob') {
+        const rx = w * (0.45 - 0.08 * amt * morphT);
+        const ry = h * (0.45 - 0.08 * amt * (1 - morphT));
+        for (let a = 0; a <= 36; a++) {
+          const theta = (a / 36) * Math.PI * 2;
+          const wobble = 1 + Math.sin(theta * 3 + ctxInfo.time * spd * 3) * 0.08 * amt;
+          const px = w / 2 + Math.cos(theta) * rx * wobble;
+          const py = h / 2 + Math.sin(theta) * ry * wobble;
+          if (a === 0) mctx.moveTo(px, py);
+          else mctx.lineTo(px, py);
+        }
+        mctx.closePath();
+      } else {
+        const inset = targetShape === 'squircle' ? amt * 8 : 0;
+        mctx.roundRect(inset, inset, w - inset * 2, h - inset * 2, rad);
+      }
+      mctx.fill();
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(maskC, 0, 0);
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'alpha-glow') {
+      const rad = Math.max(1, numParam(p, 'radius', 18) * Math.max(0.35, w / 640));
+      const intensity = numParam(p, 'intensity', 85) / 100;
+      const col = strParam(p, 'color', '#c084fc');
+      const inner = boolParam(p, 'innerGlow', false);
+
+      const srcCopy = getScratch('A', w, h);
+      const sctx = srcCopy.getContext('2d')!;
+      sctx.clearRect(0, 0, w, h);
+      sctx.drawImage(canvas, 0, 0);
+
+      const glowC = getScratch('B', w, h);
+      const gctx = glowC.getContext('2d')!;
+      gctx.clearRect(0, 0, w, h);
+      gctx.save();
+      gctx.filter = `blur(${rad.toFixed(1)}px)`;
+      gctx.drawImage(srcCopy, 0, 0);
+      gctx.filter = 'none';
+      gctx.globalCompositeOperation = 'source-in';
+      gctx.fillStyle = col;
+      gctx.fillRect(0, 0, w, h);
+      gctx.restore();
+
+      ctx.save();
+      ctx.globalCompositeOperation = inner ? 'source-atop' : 'destination-over';
+      ctx.globalAlpha = clamp(intensity, 0, 1);
+      ctx.drawImage(glowC, 0, 0);
+      if (intensity > 1) {
+        ctx.globalAlpha = clamp(intensity - 1, 0, 1);
+        ctx.drawImage(glowC, 0, 0);
+      }
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'layer-projection') {
+      const tilt = (numParam(p, 'tiltAngle', 34) * Math.PI) / 180;
+      const skew = (numParam(p, 'skew', 14) * Math.PI) / 180;
+      const spot = numParam(p, 'spotlight', 45) / 100;
+      const refl = numParam(p, 'distanceGlow', 30) / 100;
+      const srcCopy = getScratch('A', w, h);
+      srcCopy.getContext('2d')!.clearRect(0, 0, w, h);
+      srcCopy.getContext('2d')!.drawImage(canvas, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const scaleY = clamp(Math.cos(tilt * 0.85), 0.32, 1);
+      ctx.save();
+      ctx.translate(w / 2, h / 2);
+      ctx.transform(1, Math.sin(skew) * 0.25, -Math.sin(tilt) * 0.3, scaleY, 0, 0);
+      ctx.drawImage(srcCopy, -w / 2, -h / 2);
+      ctx.restore();
+      if (refl > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = refl * 0.35;
+        ctx.translate(w / 2, h * 0.88);
+        ctx.scale(1, -0.35);
+        ctx.drawImage(srcCopy, -w / 2, -h / 2);
+        ctx.restore();
+      }
+      if (spot > 0.02) {
+        ctx.save();
+        const g = ctx.createRadialGradient(w / 2, h * 0.42, w * 0.1, w / 2, h * 0.5, w * 0.65);
+        g.addColorStop(0, 'rgba(0,0,0,0)');
+        g.addColorStop(1, `rgba(0,0,0,${(spot * 0.85).toFixed(2)})`);
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+      }
+      continue;
+    }
+
+    if (id === 'double-exposure') {
+      const sourceClipId = strParam(p, 'sourceClipId', '');
+      const mix = numParam(p, 'mix', 58) / 100;
+      const blendStyle = strParam(p, 'blendStyle', 'screen') as GlobalCompositeOperation;
+      const con = 1 + numParam(p, 'contrast', 18) / 100;
+      const fade = numParam(p, 'tintShift', 15);
+      const resolved = sourceClipId ? ctxInfo.resolveLayerCanvas?.(sourceClipId) : null;
+      const overlayLayer = resolved || ctxInfo.backgroundCanvas;
+
+      const expC = getScratch('A', w, h);
+      const ectx = expC.getContext('2d')!;
+      ectx.clearRect(0, 0, w, h);
+      if (overlayLayer) {
+        ectx.drawImage(overlayLayer, 0, 0, w, h);
+      } else {
+        // Clean artistic double exposure self-mirror offset when solo
+        ectx.save();
+        ectx.translate(w * 0.55, h * 0.48);
+        ectx.scale(-1.08, 1.08);
+        ectx.drawImage(canvas, -w / 2, -h / 2);
+        ectx.restore();
+      }
+      ctx.save();
+      ctx.globalCompositeOperation = blendStyle;
+      ctx.globalAlpha = clamp(mix, 0, 1);
+      ctx.filter = `contrast(${(con * 100).toFixed(0)}%) brightness(${(100 + fade * 0.4).toFixed(0)}%)`;
+      ctx.drawImage(expC, 0, 0);
+      ctx.restore();
+      continue;
+    }
+
+    if (id === 'color-halation') {
+      const thresh = numParam(p, 'threshold', 175);
+      const spread = Math.max(1, numParam(p, 'spread', 16) * Math.max(0.35, w / 640));
+      const intensity = numParam(p, 'intensity', 75) / 100;
+      const col = hexToRgb(strParam(p, 'color', '#ef4444'));
+      const haloC = getScratch('A', w, h);
+      const hctx = haloC.getContext('2d')!;
+      hctx.clearRect(0, 0, w, h);
+      hctx.drawImage(canvas, 0, 0);
+      const hImg = hctx.getImageData(0, 0, w, h);
+      const hd = hImg.data;
+      for (let i = 0; i < hd.length; i += 4) {
+        const lum = hd[i] * 0.3 + hd[i + 1] * 0.59 + hd[i + 2] * 0.11;
+        if (lum < thresh) {
+          hd[i] = 0; hd[i + 1] = 0; hd[i + 2] = 0; hd[i + 3] = 0;
+        } else {
+          const k = clamp((lum - thresh) / Math.max(1, 255 - thresh), 0, 1);
+          hd[i] = col.r; hd[i + 1] = col.g; hd[i + 2] = col.b; hd[i + 3] = Math.round(k * 255);
+        }
+      }
+      hctx.putImageData(hImg, 0, 0);
+      const blurC = getScratch('B', w, h);
+      const bctx = blurC.getContext('2d')!;
+      bctx.clearRect(0, 0, w, h);
+      bctx.filter = `blur(${spread.toFixed(1)}px)`;
+      bctx.drawImage(haloC, 0, 0);
+      bctx.filter = 'none';
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = clamp(intensity, 0, 1);
+      ctx.drawImage(blurC, 0, 0);
+      ctx.restore();
+      continue;
+    }
+
     if (id === 'date-stamp' || (id === 'vhs' && boolParam(p, 'dateStamp', true))) {
       const stampText = id === 'date-stamp' ? strParam(p, 'format', '1998-07-14') : 'PLAY  1998-07-14  08:42 PM';
       // Continue into pixel loop if VHS, only draw stamp right here if date-stamp
@@ -1280,6 +2196,238 @@ export function applyEffectsToCanvas(
         ctx.shadowBlur = 4;
         ctx.fillText(stampText, w * 0.06, h * 0.9);
         ctx.restore();
+        continue;
+      }
+    }
+
+    if (id === 'luma-matte' || id === 'alpha-matte' || id === 'edge-wrap' || id === 'text-outline-animation' || id === 'blueprint' || id === 'stained-glass') {
+      const imgMat = ctx.getImageData(0, 0, w, h);
+      const mSrc = new Uint8ClampedArray(imgMat.data);
+      const mDst = imgMat.data;
+
+      if (id === 'luma-matte' || id === 'alpha-matte') {
+        const matteClipId = strParam(p, 'matteClipId', '');
+        const resolved = matteClipId ? ctxInfo.resolveLayerCanvas?.(matteClipId) : null;
+        const matteC = getScratch('A', w, h);
+        const mc = matteC.getContext('2d')!;
+        mc.clearRect(0, 0, w, h);
+        const feather = id === 'alpha-matte' ? numParam(p, 'feather', 4) : 0;
+        if (feather > 0.5) mc.filter = `blur(${feather.toFixed(1)}px)`;
+        if (resolved) {
+          mc.drawImage(resolved, 0, 0, w, h);
+        } else {
+          // Procedural radial/gradient matte when no source clip is selected yet
+          mc.filter = 'none';
+          const grad = id === 'luma-matte'
+            ? mc.createLinearGradient(0, 0, w, h)
+            : mc.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.12, w / 2, h / 2, Math.min(w, h) * 0.48);
+          grad.addColorStop(0, '#ffffff');
+          grad.addColorStop(1, 'rgba(0,0,0,0)');
+          mc.fillStyle = grad;
+          mc.fillRect(0, 0, w, h);
+        }
+        mc.filter = 'none';
+        const matData = mc.getImageData(0, 0, w, h).data;
+        const inv = boolParam(p, 'invert', false);
+        const thresh = numParam(p, 'threshold', 15) / 100;
+        const con = numParam(p, 'contrast', 135) / 100;
+
+        for (let i = 0; i < mDst.length; i += 4) {
+          let factor = 1;
+          if (id === 'luma-matte') {
+            const lum = ((matData[i] * 0.3 + matData[i + 1] * 0.59 + matData[i + 2] * 0.11) / 255) * (matData[i + 3] / 255);
+            factor = clamp((lum - thresh) * con, 0, 1);
+          } else {
+            factor = matData[i + 3] / 255;
+          }
+          if (inv) factor = 1 - factor;
+          mDst[i + 3] = Math.round(mSrc[i + 3] * factor);
+        }
+        ctx.putImageData(imgMat, 0, 0);
+        continue;
+      }
+
+      if (id === 'edge-wrap') {
+        const wrapW = Math.max(1, numParam(p, 'wrapWidth', 14) * Math.max(0.35, w / 640));
+        const intensity = numParam(p, 'intensity', 70) / 100;
+        const thresh = (numParam(p, 'threshold', 25) / 100) * 255;
+        // Eroded/blurred alpha of foreground finds interior edge belt
+        const alphaC = getScratch('A', w, h);
+        const actx = alphaC.getContext('2d')!;
+        actx.clearRect(0, 0, w, h);
+        actx.filter = `blur(${wrapW.toFixed(1)}px)`;
+        actx.drawImage(canvas, 0, 0);
+        actx.filter = 'none';
+        const blurFg = actx.getImageData(0, 0, w, h).data;
+
+        const bgC = getScratch('B', w, h);
+        const bctx = bgC.getContext('2d')!;
+        bctx.clearRect(0, 0, w, h);
+        if (ctxInfo.backgroundCanvas) {
+          bctx.filter = `blur(${(wrapW * 0.9).toFixed(1)}px)`;
+          bctx.drawImage(ctxInfo.backgroundCanvas, 0, 0, w, h);
+          bctx.filter = 'none';
+        } else {
+          const g = bctx.createLinearGradient(0, 0, w, h);
+          g.addColorStop(0, '#38bdf8');
+          g.addColorStop(1, '#a855f7');
+          bctx.fillStyle = g;
+          bctx.fillRect(0, 0, w, h);
+        }
+        const bgData = bctx.getImageData(0, 0, w, h).data;
+        for (let i = 0; i < mDst.length; i += 4) {
+          const fgA = mSrc[i + 3] / 255;
+          if (fgA < 0.02) continue;
+          const edgeBand = clamp(1 - blurFg[i + 3] / 255, 0, 1) * fgA;
+          const bgLum = bgData[i] * 0.3 + bgData[i + 1] * 0.59 + bgData[i + 2] * 0.11;
+          if (bgLum < thresh) continue;
+          const wrapAmt = clamp(edgeBand * intensity * 1.4, 0, 0.95);
+          mDst[i] = clamp(lerp(mSrc[i], Math.min(255, mSrc[i] + bgData[i] * 0.85), wrapAmt), 0, 255);
+          mDst[i + 1] = clamp(lerp(mSrc[i + 1], Math.min(255, mSrc[i + 1] + bgData[i + 1] * 0.85), wrapAmt), 0, 255);
+          mDst[i + 2] = clamp(lerp(mSrc[i + 2], Math.min(255, mSrc[i + 2] + bgData[i + 2] * 0.85), wrapAmt), 0, 255);
+        }
+        ctx.putImageData(imgMat, 0, 0);
+        continue;
+      }
+
+      if (id === 'text-outline-animation') {
+        const thick = clamp(Math.round(numParam(p, 'thickness', 3)), 1, 10);
+        const spd = numParam(p, 'speed', 1.5);
+        const glow = numParam(p, 'glow', 65) / 100;
+        const cA = hexToRgb(strParam(p, 'colorA', '#a855f7'));
+        const cB = hexToRgb(strParam(p, 'colorB', '#38bdf8'));
+        let hasTransparent = false;
+        for (let k = 3; k < mSrc.length; k += 16) {
+          if (mSrc[k] < 120) { hasTransparent = true; break; }
+        }
+        if (hasTransparent) {
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              const i = (y * w + x) * 4;
+              const aHere = mSrc[i + 3];
+              const lum = mSrc[i] * 0.3 + mSrc[i + 1] * 0.59 + mSrc[i + 2] * 0.11;
+              let nearTransparent = false;
+              let nearOpaque = false;
+              for (let oy = -thick; oy <= thick && !(nearTransparent && nearOpaque); oy += Math.max(1, Math.floor(thick / 2))) {
+                const yy = clamp(y + oy, 0, h - 1);
+                for (let ox = -thick; ox <= thick; ox += Math.max(1, Math.floor(thick / 2))) {
+                  const xx = clamp(x + ox, 0, w - 1);
+                  const na = mSrc[(yy * w + xx) * 4 + 3];
+                  if (na < 40) nearTransparent = true;
+                  if (na > 180) nearOpaque = true;
+                }
+              }
+              if ((aHere > 40 && nearTransparent) || (aHere <= 40 && nearOpaque && glow > 0.1)) {
+                const wave = 0.5 + 0.5 * Math.sin((x + y) * 0.04 - ctxInfo.time * spd * 5);
+                mDst[i] = Math.round(lerp(cA.r, cB.r, wave));
+                mDst[i + 1] = Math.round(lerp(cA.g, cB.g, wave));
+                mDst[i + 2] = Math.round(lerp(cA.b, cB.b, wave));
+                mDst[i + 3] = aHere > 40 ? 255 : Math.round(glow * 180);
+              } else if (aHere > 40 && lum < 5) {
+                // Keep crisp interior
+              }
+            }
+          }
+          ctx.putImageData(imgMat, 0, 0);
+        } else {
+          // Animated sweeping perimeter trace on opaque footage
+          ctx.save();
+          const sweep = ctxInfo.time * spd * 2;
+          const grad = ctx.createLinearGradient(0, 0, w * Math.cos(sweep), h * Math.sin(sweep));
+          grad.addColorStop(0, strParam(p, 'colorA', '#a855f7'));
+          grad.addColorStop(1, strParam(p, 'colorB', '#38bdf8'));
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = thick * 2;
+          ctx.shadowColor = strParam(p, 'colorB', '#38bdf8');
+          ctx.shadowBlur = glow * 16;
+          ctx.strokeRect(thick, thick, w - thick * 2, h - thick * 2);
+          ctx.restore();
+        }
+        continue;
+      }
+
+      if (id === 'blueprint') {
+        const edgeStr = numParam(p, 'edgeStrength', 65) / 100;
+        const gridOp = numParam(p, 'gridOpacity', 35) / 100;
+        const gridSp = Math.max(10, Math.round(numParam(p, 'gridSize', 32)));
+        const paper = hexToRgb(strParam(p, 'paperColor', '#0c4a6e'));
+        const ink = hexToRgb(strParam(p, 'inkColor', '#e0f2fe'));
+        const lumAt = (x: number, y: number) => {
+          const k = (clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1)) * 4;
+          return mSrc[k] * 0.3 + mSrc[k + 1] * 0.59 + mSrc[k + 2] * 0.11;
+        };
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            const gx = -lumAt(x - 1, y - 1) + lumAt(x + 1, y - 1) - 2 * lumAt(x - 1, y) + 2 * lumAt(x + 1, y) - lumAt(x - 1, y + 1) + lumAt(x + 1, y + 1);
+            const gy = -lumAt(x - 1, y - 1) - 2 * lumAt(x, y - 1) - lumAt(x + 1, y - 1) + lumAt(x - 1, y + 1) + 2 * lumAt(x, y + 1) + lumAt(x + 1, y + 1);
+            const edge = clamp((Math.hypot(gx, gy) * edgeStr) / 220, 0, 1);
+            const onGrid = (x % gridSp === 0 || y % gridSp === 0) ? gridOp * 0.6 : 0;
+            const mix = clamp(edge + onGrid, 0, 1);
+            mDst[i] = Math.round(lerp(paper.r, ink.r, mix));
+            mDst[i + 1] = Math.round(lerp(paper.g, ink.g, mix));
+            mDst[i + 2] = Math.round(lerp(paper.b, ink.b, mix));
+          }
+        }
+        ctx.putImageData(imgMat, 0, 0);
+        continue;
+      }
+
+      if (id === 'stained-glass') {
+        const cell = Math.max(8, Math.round(numParam(p, 'cellSize', 26) * Math.max(0.4, w / 640)));
+        const borderW = numParam(p, 'borderWidth', 2.2);
+        const sheen = numParam(p, 'refraction', 35) / 100;
+        const bCol = hexToRgb(strParam(p, 'borderColor', '#09090b'));
+        const seed = Math.round(numParam(p, 'seed', 14));
+        const seedHash = (gx: number, gy: number) => {
+          const h1 = Math.sin(gx * 127.1 + gy * 311.7 + seed * 19.3) * 43758.5453;
+          const h2 = Math.sin(gx * 269.5 + gy * 183.3 + seed * 41.7) * 28461.9137;
+          return [h1 - Math.floor(h1), h2 - Math.floor(h2)];
+        };
+        for (let y = 0; y < h; y++) {
+          const gy = Math.floor(y / cell);
+          for (let x = 0; x < w; x++) {
+            const gx = Math.floor(x / cell);
+            let minD1 = 1e9;
+            let minD2 = 1e9;
+            let bestSx = x;
+            let bestSy = y;
+            for (let oy = -1; oy <= 1; oy++) {
+              for (let ox = -1; ox <= 1; ox++) {
+                const cx = gx + ox;
+                const cy = gy + oy;
+                const [jx, jy] = seedHash(cx, cy);
+                const px = (cx + 0.15 + jx * 0.7) * cell;
+                const py = (cy + 0.15 + jy * 0.7) * cell;
+                const d = Math.hypot(x - px, y - py);
+                if (d < minD1) {
+                  minD2 = minD1;
+                  minD1 = d;
+                  bestSx = px;
+                  bestSy = py;
+                } else if (d < minD2) {
+                  minD2 = d;
+                }
+              }
+            }
+            const edgeDist = (minD2 - minD1) * 0.5;
+            const i = (y * w + x) * 4;
+            if (edgeDist < borderW) {
+              const t = clamp(edgeDist / Math.max(0.5, borderW), 0, 1);
+              const si = (clamp(Math.round(bestSy), 0, h - 1) * w + clamp(Math.round(bestSx), 0, w - 1)) * 4;
+              mDst[i] = Math.round(lerp(bCol.r, mSrc[si], t * 0.35));
+              mDst[i + 1] = Math.round(lerp(bCol.g, mSrc[si + 1], t * 0.35));
+              mDst[i + 2] = Math.round(lerp(bCol.b, mSrc[si + 2], t * 0.35));
+            } else {
+              const si = (clamp(Math.round(bestSy), 0, h - 1) * w + clamp(Math.round(bestSx), 0, w - 1)) * 4;
+              const bevel = (1 - clamp(minD1 / (cell * 0.75), 0, 1)) * sheen * 42;
+              mDst[i] = clamp(mSrc[si] + bevel, 0, 255);
+              mDst[i + 1] = clamp(mSrc[si + 1] + bevel, 0, 255);
+              mDst[i + 2] = clamp(mSrc[si + 2] + bevel, 0, 255);
+            }
+          }
+        }
+        ctx.putImageData(imgMat, 0, 0);
         continue;
       }
     }
@@ -2796,6 +3944,81 @@ export function applyEffectsToCanvas(
             b = lerp(b, col.b * wv, op);
             break;
           }
+          case 'negative-film': {
+            const mix = numParam(p, 'intensity', 100) / 100;
+            const orangeBase = numParam(p, 'orangeBase', 65) / 100;
+            const con = 1 + numParam(p, 'contrast', 15) / 100;
+            const cyanHi = boolParam(p, 'cyanHighlights', true);
+            let nr = 255 - r;
+            let ng = 255 - g;
+            let nb = 255 - b;
+            nr = (nr - 128) * con + 128;
+            ng = (ng - 128) * con + 128;
+            nb = (nb - 128) * con + 128;
+            if (orangeBase > 0.01) {
+              nr = lerp(nr, nr * 1.18 + 38, orangeBase * 0.65);
+              ng = lerp(ng, ng * 0.88 + 12, orangeBase * 0.55);
+              nb = lerp(nb, nb * 0.64, orangeBase * 0.7);
+            }
+            if (cyanHi) {
+              const lum = (r + g + b) / (3 * 255);
+              nb += lum * 18;
+              ng += lum * 12;
+            }
+            r = lerp(r, nr, mix);
+            g = lerp(g, ng, mix);
+            b = lerp(b, nb, mix);
+            break;
+          }
+          case 'infrared-look': {
+            const pal = strParam(p, 'palette', 'aerochrome');
+            const foliage = numParam(p, 'foliageGlow', 75) / 100;
+            const skyDark = numParam(p, 'skyDarken', 55) / 100;
+            const mix = numParam(p, 'intensity', 100) / 100;
+            const greenness = clamp((g - Math.max(r, b) * 0.85) / 110, 0, 1);
+            const blueness = clamp((b - Math.max(r, g) * 0.88) / 110, 0, 1);
+            let irR = r, irG = g, irB = b;
+            if (pal === 'bw-720') {
+              const bw = clamp(g * 0.68 + r * 0.42 - blueness * skyDark * 130 + greenness * foliage * 95, 0, 255);
+              irR = bw; irG = bw; irB = bw;
+            } else if (pal === 'cyan-ir') {
+              irR = g * 0.35 + greenness * 140 * foliage;
+              irG = g * 0.72 + b * 0.3 - blueness * skyDark * 60;
+              irB = r * 0.55 + b * 0.65 - blueness * skyDark * 90;
+            } else {
+              // Aerochrome false-color IR: green foliage glows vivid crimson/magenta, blue skies darken indigo
+              irR = clamp(g * (0.9 + foliage * 0.75) + r * 0.35 - blueness * skyDark * 80, 0, 255);
+              irG = clamp(r * 0.48 + g * 0.18 - blueness * skyDark * 55, 0, 255);
+              irB = clamp(b * (1 - skyDark * 0.62) + greenness * 65 * foliage, 0, 255);
+            }
+            r = lerp(r, irR, mix);
+            g = lerp(g, irG, mix);
+            b = lerp(b, irB, mix);
+            break;
+          }
+          case 'thermal-vision': {
+            const pal = strParam(p, 'palette', 'ironbow');
+            const sens = numParam(p, 'sensitivity', 120) / 100;
+            const bias = numParam(p, 'bias', 0) / 100;
+            const rawLum = (r * 0.3 + g * 0.59 + b * 0.11) / 255;
+            const t = clamp((rawLum - 0.5) * sens + 0.5 + bias, 0, 1);
+            if (pal === 'white-hot') {
+              const v = t * 255;
+              r = v; g = v; b = v;
+            } else if (pal === 'rainbow') {
+              if (t < 0.25) { const f = t / 0.25; r = 0; g = f * 180; b = lerp(90, 255, f); }
+              else if (t < 0.5) { const f = (t - 0.25) / 0.25; r = f * 120; g = lerp(180, 255, f); b = lerp(255, 60, f); }
+              else if (t < 0.75) { const f = (t - 0.5) / 0.25; r = lerp(120, 255, f); g = lerp(255, 220, f); b = 0; }
+              else { const f = (t - 0.75) / 0.25; r = 255; g = lerp(220, 35, f); b = f * 35; }
+            } else {
+              // FLIR Ironbow
+              if (t < 0.25) { const f = t / 0.25; r = lerp(12, 96, f); g = lerp(6, 12, f); b = lerp(38, 150, f); }
+              else if (t < 0.55) { const f = (t - 0.25) / 0.3; r = lerp(96, 220, f); g = lerp(12, 52, f); b = lerp(150, 95, f); }
+              else if (t < 0.82) { const f = (t - 0.55) / 0.27; r = lerp(220, 255, f); g = lerp(52, 196, f); b = lerp(95, 20, f); }
+              else { const f = (t - 0.82) / 0.18; r = 255; g = lerp(196, 255, f); b = lerp(20, 235, f); }
+            }
+            break;
+          }
           default:
             break;
         }
@@ -2806,6 +4029,21 @@ export function applyEffectsToCanvas(
       }
     }
     ctx.putImageData(imgData, 0, 0);
+
+    if (id === 'thermal-vision' && boolParam(p, 'hudOverlay', false)) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 1.5;
+      const rr = Math.min(w, h) * 0.14;
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, rr, 0, Math.PI * 2);
+      ctx.moveTo(w / 2 - rr * 1.4, h / 2); ctx.lineTo(w / 2 - rr * 0.5, h / 2);
+      ctx.moveTo(w / 2 + rr * 0.5, h / 2); ctx.lineTo(w / 2 + rr * 1.4, h / 2);
+      ctx.moveTo(w / 2, h / 2 - rr * 1.4); ctx.lineTo(w / 2, h / 2 - rr * 0.5);
+      ctx.moveTo(w / 2, h / 2 + rr * 0.5); ctx.lineTo(w / 2, h / 2 + rr * 1.4);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Extra film scratches / dust overlay after pixel pass
     if (id === 'film-scratches' || id === 'old-camera' || id === '8mm-film') {

@@ -78,6 +78,14 @@ const P = {
     tooltip,
     keyframable: false,
   }),
+  layerSelect: (key: string, label: string, tooltip: string): EffectParameterSchema => ({
+    key,
+    label,
+    type: 'layer-select',
+    defaultValue: '',
+    tooltip,
+    keyframable: false,
+  }),
 };
 
 const BLEND_OPTS = [
@@ -94,9 +102,11 @@ const QUALITY_OPTS = [
   { label: 'Fast', value: 'fast' },
 ];
 
-export const EFFECT_CATEGORIES: ('All Effects' | 'Favorites' | EffectStyleTag | EffectCategory)[] = [
+export const EFFECT_CATEGORIES: ('All Effects' | 'Free Effects' | 'Favorites' | EffectStyleTag | EffectCategory)[] = [
   'All Effects',
+  'Free Effects',
   'Favorites',
+  'Free Studio FX',
   'After Effects Style',
   'CapCut Style',
   'Alight Motion Style',
@@ -109,6 +119,7 @@ export const EFFECT_CATEGORIES: ('All Effects' | 'Favorites' | EffectStyleTag | 
   'Color Correction',
   'Color Grading',
   'Lighting',
+  'Environment',
   'Glow',
   'Lens Effects',
   'Retro',
@@ -118,6 +129,8 @@ export const EFFECT_CATEGORIES: ('All Effects' | 'Favorites' | EffectStyleTag | 
   'Noise',
   'Texture',
   'Outline',
+  'Text & Graphics',
+  'Compositing',
   'Stylize',
   'Artistic',
   'Keying',
@@ -2844,6 +2857,698 @@ export const EFFECT_CATALOG: EffectDefinition[] = [
       P.color('color', 'Bar Color', '#000000', 'Matte bar color.'),
     ],
     ['Cinematic', 'CapCut Style']
+  ),
+
+  // =========================================================================
+  // MASSIVE FREE STUDIO EFFECTS UPDATE (100% FREE - isPremium: false)
+  // =========================================================================
+
+  // --- PART A: ADVANCED LIGHT & ENVIRONMENT (FREE) ---
+  def(
+    'aurora-lights',
+    'Aurora Lights',
+    'Environment',
+    'Creates animated northern-lights color ribbons undulating gently across the upper frame.',
+    [
+      P.num('intensity', 'Intensity', 68, 0, 150, 1, 'Controls aurora ribbon brightness and opacity.', '%'),
+      P.num('speed', 'Flow Speed', 1.1, 0.1, 5, 0.1, 'How quickly the aurora curtains shimmer and drift.', 'x'),
+      P.num('curtains', 'Curtain Waves', 4, 2, 8, 1, 'Number of overlapping northern light bands.'),
+      P.num('heightPos', 'Vertical Band', 32, 10, 80, 1, 'Vertical placement of aurora sky curtains.', '%'),
+      P.color('primaryColor', 'Primary Aurora', '#22d3ee', 'Main emerald/cyan aurora hue.'),
+      P.color('secondaryColor', 'Accent Aurora', '#a855f7', 'Secondary violet/magenta aurora shimmer.'),
+    ],
+    ['Free Studio FX', 'Environment', 'CapCut Style'],
+    true,
+    false
+  ),
+  def(
+    'underwater-light',
+    'Underwater Light',
+    'Environment',
+    'Simulates refracted ocean caustic light patterns and deep aquatic color cast.',
+    [
+      P.num('caustics', 'Caustic Intensity', 65, 0, 150, 1, 'Brightness of shimmering underwater light webs.', '%'),
+      P.num('scale', 'Wave Scale', 45, 15, 120, 1, 'Size of the caustic interference cells.', 'px'),
+      P.num('speed', 'Current Speed', 1.2, 0.1, 5, 0.1, 'Speed of undulating water caustics.', 'x'),
+      P.num('depthTint', 'Aquatic Tint', 38, 0, 100, 1, 'Blends cool cyan-blue underwater depth absorption.', '%'),
+      P.color('lightColor', 'Caustic Hue', '#38bdf8', 'Color of refracted water sunbeams.'),
+    ],
+    ['Free Studio FX', 'Environment', 'Lighting'],
+    true,
+    false
+  ),
+  def(
+    'fireflies',
+    'Fireflies',
+    'Environment',
+    'Scatters warm glowing firefly orbs that drift organically and softly pulse.',
+    [
+      P.num('count', 'Firefly Count', 28, 4, 90, 1, 'Number of glowing insects drifting across the scene.'),
+      P.num('size', 'Glow Size', 10, 3, 28, 1, 'Soft halo radius of each firefly.', 'px'),
+      P.num('speed', 'Drift Speed', 1.0, 0.1, 4, 0.1, 'Organic wandering velocity.', 'x'),
+      P.num('pulseRate', 'Pulse Rate', 1.8, 0.2, 6, 0.1, 'Frequency of warm bioluminescent blinking.', 'Hz'),
+      P.color('color', 'Firefly Glow', '#fde047', 'Warm amber/lime bioluminescence hue.'),
+      P.num('opacity', 'Intensity', 85, 10, 100, 1, 'Overall visibility of fireflies.', '%'),
+    ],
+    ['Free Studio FX', 'Environment', 'Particles'],
+    true,
+    false
+  ),
+  def(
+    'falling-leaves',
+    'Falling Leaves',
+    'Environment',
+    'Animates tumbling autumn leaves swaying smoothly through wind currents across the clip.',
+    [
+      P.num('density', 'Leaf Count', 26, 4, 80, 1, 'Total falling leaves in the scene.'),
+      P.num('size', 'Leaf Size', 16, 6, 42, 1, 'Average scale of leaves.', 'px'),
+      P.num('fallSpeed', 'Fall Speed', 1.0, 0.2, 4, 0.1, 'Downward descent speed.', 'x'),
+      P.num('windSway', 'Wind Sway', 42, 0, 120, 1, 'Horizontal flutter & breeze amplitude.', 'px'),
+      P.color('leafColorA', 'Leaf Color 1', '#ea580c', 'Primary autumn amber/orange leaf tone.'),
+      P.color('leafColorB', 'Leaf Color 2', '#eab308', 'Secondary golden/crimson leaf tone.'),
+    ],
+    ['Free Studio FX', 'Environment', 'CapCut Style'],
+    true,
+    false
+  ),
+  def(
+    'snowfall',
+    'Snowfall',
+    'Environment',
+    'Generates layered depth-of-field snowflakes drifting diagonally in winter air.',
+    [
+      P.num('density', 'Snow Density', 65, 10, 180, 1, 'Amount of foreground and background snowflakes.'),
+      P.num('flakeSize', 'Flake Size', 4.5, 1, 14, 0.5, 'Maximum radius of foreground snowflakes.', 'px'),
+      P.num('speed', 'Fall Speed', 1.0, 0.2, 4, 0.1, 'Speed at which snow falls.', 'x'),
+      P.num('wind', 'Wind Angle', 22, -60, 60, 1, 'Crosswind drift direction and push.', '°'),
+      P.num('opacity', 'Opacity', 80, 10, 100, 1, 'Transparency of snowfall layer.', '%'),
+    ],
+    ['Free Studio FX', 'Environment', 'CapCut Style'],
+    true,
+    false
+  ),
+  def(
+    'rain-overlay',
+    'Rain Overlay',
+    'Environment',
+    'Renders high-speed diagonal rain streaks with subtle atmospheric mist and highlights.',
+    [
+      P.num('density', 'Rain Density', 85, 10, 220, 1, 'Number of simultaneous raindrop streaks.'),
+      P.num('streakLength', 'Streak Length', 28, 8, 80, 1, 'Motion-streak length of falling droplets.', 'px'),
+      P.num('angle', 'Rain Angle', 14, -45, 45, 1, 'Slant angle driven by wind.', '°'),
+      P.num('speed', 'Drop Speed', 1.8, 0.4, 5, 0.1, 'Velocity of falling rain.', 'x'),
+      P.num('opacity', 'Visibility', 65, 10, 100, 1, 'Brightness of rain streaks.', '%'),
+    ],
+    ['Free Studio FX', 'Environment', 'Cinematic'],
+    true,
+    false
+  ),
+  def(
+    'cloud-shadows',
+    'Cloud Shadows',
+    'Environment',
+    'Drifts soft, natural passing cloud shadows over footage for dynamic outdoor lighting.',
+    [
+      P.num('darkness', 'Shadow Depth', 45, 0, 85, 1, 'How strongly passing clouds darken the frame.', '%'),
+      P.num('scale', 'Cloud Scale', 75, 25, 160, 1, 'Size of soft drifting cloud shapes.', '%'),
+      P.num('speed', 'Drift Speed', 0.8, 0.1, 4, 0.1, 'How fast cloud shadows glide across the frame.', 'x'),
+      P.num('angle', 'Direction', 20, -180, 180, 5, 'Travel direction of overhead clouds.', '°'),
+      P.num('softness', 'Edge Contrast', 55, 10, 100, 1, 'Contrast between sunlit openings and cloud shadows.', '%'),
+    ],
+    ['Free Studio FX', 'Environment', 'Lighting'],
+    true,
+    false
+  ),
+
+  // --- PART B: CREATIVE IMAGE EFFECTS (FREE) ---
+  def(
+    'double-exposure',
+    'Double Exposure',
+    'Artistic',
+    'Blends the layer with another timeline clip or underlying layers using cinematic film exposure mixing.',
+    [
+      P.layerSelect('sourceClipId', 'Second Exposure Layer', 'Choose another video, image, or text layer to blend into highlights (leave blank to blend underlying layers).'),
+      P.num('mix', 'Exposure Mix', 58, 0, 100, 1, 'Balance between base layer and second exposure.', '%'),
+      P.select('blendStyle', 'Exposure Mode', 'screen', [
+        { label: 'Screen Film', value: 'screen' },
+        { label: 'Lighten Silhouette', value: 'lighten' },
+        { label: 'Overlay Contrast', value: 'overlay' },
+        { label: 'Soft Dream Blend', value: 'soft-light' },
+      ], 'How the two exposures combine optically.'),
+      P.num('contrast', 'Contrast Boost', 18, -30, 80, 1, 'Deepens shadows so double-exposure silhouettes pop.', '%'),
+      P.num('tintShift', 'Film Fade', 15, 0, 60, 1, 'Adds subtle atmospheric midtone lift.', '%'),
+    ],
+    ['Free Studio FX', 'Artistic', 'Cinematic'],
+    false,
+    false
+  ),
+  def(
+    'negative-film',
+    'Negative Film',
+    'Film',
+    'Transforms footage into an authentic color film negative with orange base mask and inverted tonal curve.',
+    [
+      P.num('intensity', 'Negative Mix', 100, 0, 100, 1, 'Blends between original footage and true negative film.', '%'),
+      P.num('orangeBase', 'Orange Film Mask', 65, 0, 100, 1, 'Strength of the classic C-41 amber emulsion base.', '%'),
+      P.num('contrast', 'Emulsion Contrast', 15, -40, 60, 1, 'Adjusts density slope of negative tones.', '%'),
+      P.bool('cyanHighlights', 'Cool Reversal Tint', true, 'Adds authentic cyan-emerald cast to inverted highlights.'),
+    ],
+    ['Free Studio FX', 'Film', 'Retro'],
+    false,
+    false
+  ),
+  def(
+    'color-halation',
+    'Color Halation',
+    'Film',
+    'Adds authentic analog crimson-orange highlight halation glow caused by light scattering off film backing.',
+    [
+      P.num('threshold', 'Highlight Threshold', 175, 80, 248, 1, 'Luminance threshold above which bright areas emit halation.'),
+      P.num('spread', 'Halo Spread', 16, 2, 48, 1, 'Blur diffusion radius of the red-orange halo.', 'px'),
+      P.num('intensity', 'Intensity', 75, 0, 180, 1, 'Brightness of the optical halation bleed.', '%'),
+      P.color('color', 'Halation Tint', '#ef4444', 'Classic analog red-amber backing scatter hue.'),
+    ],
+    ['Free Studio FX', 'Film', 'Lighting'],
+    false,
+    false
+  ),
+  def(
+    'infrared-look',
+    'Infrared Look',
+    'Stylize',
+    'Simulates Aerochrome & infrared false-color photography with luminous foliage and deep dramatic skies.',
+    [
+      P.select('palette', 'IR Film Palette', 'aerochrome', [
+        { label: 'Kodak Aerochrome (Crimson)', value: 'aerochrome' },
+        { label: 'B&W 720nm Infrared', value: 'bw-720' },
+        { label: 'Ice Cyan IR', value: 'cyan-ir' },
+      ], 'False-color infrared channel mapping.'),
+      P.num('foliageGlow', 'IR Foliage Boost', 75, 0, 150, 1, 'Brightens green/warm tones via simulated Wood effect.', '%'),
+      P.num('skyDarken', 'Sky Polarize', 55, 0, 100, 1, 'Darkens blue sky channels for surreal contrast.', '%'),
+      P.num('intensity', 'Mix', 100, 0, 100, 1, 'Overall infrared grade mix.', '%'),
+    ],
+    ['Free Studio FX', 'Stylize', 'Artistic'],
+    false,
+    false
+  ),
+  def(
+    'thermal-vision',
+    'Thermal Vision',
+    'Stylize',
+    'Applies scientific FLIR heat-camera false color palettes mapping brightness to thermal heat signatures.',
+    [
+      P.select('palette', 'Thermal Palette', 'ironbow', [
+        { label: 'FLIR Ironbow', value: 'ironbow' },
+        { label: 'Rainbow Heat', value: 'rainbow' },
+        { label: 'White Hot', value: 'white-hot' },
+      ], 'Heat-map color ramp applied to luminance.'),
+      P.num('sensitivity', 'Thermal Gain', 120, 50, 220, 1, 'Boosts contrast across subtle temperature differences.', '%'),
+      P.num('bias', 'Temp Offset', 0, -50, 50, 1, 'Shifts baseline heat threshold hotter or cooler.'),
+      P.bool('hudOverlay', 'Thermal HUD Reticle', false, 'Draws subtle thermal targeting reticle and calibration ticks.'),
+    ],
+    ['Free Studio FX', 'Stylize', 'CapCut Style'],
+    false,
+    false
+  ),
+  def(
+    'blueprint',
+    'Blueprint',
+    'Artistic',
+    'Converts imagery into an architectural cyanotype blueprint with crisp glowing technical lines and grid.',
+    [
+      P.num('edgeStrength', 'Line Sensitivity', 65, 10, 150, 1, 'Controls Sobel drafting line thickness and brightness.', '%'),
+      P.num('gridOpacity', 'Drafting Grid', 35, 0, 100, 1, 'Visibility of technical blueprint grid overlay.', '%'),
+      P.num('gridSize', 'Grid Spacing', 32, 12, 80, 2, 'Spacing of cyanotype grid squares.', 'px'),
+      P.color('paperColor', 'Cyanotype Blue', '#0c4a6e', 'Deep Prussian blueprint background hue.'),
+      P.color('inkColor', 'Drafting Line', '#e0f2fe', 'Technical white/cyan ink line color.'),
+    ],
+    ['Free Studio FX', 'Artistic', 'Stylize'],
+    false,
+    false
+  ),
+  def(
+    'stained-glass',
+    'Stained Glass',
+    'Artistic',
+    'Fractures the image into Voronoi stained-glass mosaic cells framed by dark lead came borders.',
+    [
+      P.num('cellSize', 'Cell Size', 26, 10, 72, 2, 'Average diameter of stained-glass facets.', 'px'),
+      P.num('borderWidth', 'Lead Border', 2.2, 0.5, 6, 0.2, 'Thickness of dark grout lines between glass shards.', 'px'),
+      P.num('refraction', 'Glass Sheen', 35, 0, 100, 1, 'Specular jewel bevel highlight inside each shard.', '%'),
+      P.color('borderColor', 'Lead Color', '#09090b', 'Grout/lead frame color.'),
+      P.num('seed', 'Shard Seed', 14, 1, 99, 1, 'Randomizes glass mosaic geometry.'),
+    ],
+    ['Free Studio FX', 'Artistic', 'After Effects Style'],
+    false,
+    false
+  ),
+
+  // --- PART C: PARTICLES (FREE) ---
+  def(
+    'particle-explosion',
+    'Particle Explosion',
+    'Particles',
+    'Detonates an energetic radial particle shockwave burst with gravity drag and glowing embers.',
+    [
+      P.num('count', 'Burst Count', 70, 15, 180, 1, 'Number of particles ejected from center.'),
+      P.num('spread', 'Expansion Radius', 85, 20, 160, 1, 'Maximum radial blast distance.', '%'),
+      P.num('gravity', 'Gravity Pull', 35, -40, 120, 1, 'Downward pull bending particle trajectories.', '%'),
+      P.num('speed', 'Cycle Speed', 1.2, 0.2, 4, 0.1, 'Speed of burst loop.', 'x'),
+      P.color('colorA', 'Core Ember', '#fef08a', 'Hot explosion center color.'),
+      P.color('colorB', 'Outer Spark', '#f97316', 'Cooling outer spark hue.'),
+    ],
+    ['Free Studio FX', 'Particles', 'Alight Motion Style'],
+    true,
+    false
+  ),
+  def(
+    'particle-trails',
+    'Particle Trails',
+    'Particles',
+    'Sweeps luminous multi-segment particle ribbons smoothly through curving vector paths.',
+    [
+      P.num('ribbons', 'Trail Streams', 18, 4, 45, 1, 'Number of active glowing particle streams.'),
+      P.num('trailLength', 'Tail Length', 14, 4, 30, 1, 'Number of decaying tail segments per particle.'),
+      P.num('speed', 'Stream Speed', 1.4, 0.2, 4, 0.1, 'Travel velocity along sine paths.', 'x'),
+      P.num('size', 'Head Size', 4.5, 1.5, 14, 0.5, 'Radius of leading luminous orb.', 'px'),
+      P.color('color', 'Trail Color', '#38bdf8', 'Primary neon stream color.'),
+    ],
+    ['Free Studio FX', 'Particles', 'After Effects Style'],
+    true,
+    false
+  ),
+  def(
+    'energy-orbs',
+    'Energy Orbs',
+    'Particles',
+    'Orbits glowing plasma energy spheres with pulsing coronas and dynamic audio/beat reaction.',
+    [
+      P.num('orbs', 'Orb Count', 8, 2, 24, 1, 'Number of plasma energy spheres.'),
+      P.num('radius', 'Orbital Radius', 36, 10, 75, 1, 'Average distance from center.', '%'),
+      P.num('orbSize', 'Orb Glow Size', 18, 6, 48, 1, 'Diameter of each glowing sphere.', 'px'),
+      P.num('speed', 'Orbit Speed', 1.2, 0.1, 5, 0.1, 'Angular orbit speed.', 'x'),
+      P.color('colorA', 'Inner Plasma', '#a855f7', 'Primary orb aura hue.'),
+      P.color('colorB', 'Secondary Aura', '#22d3ee', 'Alternating plasma hue.'),
+    ],
+    ['Free Studio FX', 'Particles', 'Alight Motion Style'],
+    true,
+    false
+  ),
+  def(
+    'electric-arcs',
+    'Electric Arcs',
+    'Particles',
+    'Discharges jagged branching lightning bolts with high-voltage core glow and realistic flicker.',
+    [
+      P.num('bolts', 'Arc Bolts', 4, 1, 12, 1, 'Number of simultaneous lightning arcs.'),
+      P.num('jaggedness', 'Branch Chaos', 45, 10, 100, 1, 'Amplitude of zigzag electrical forks.', '%'),
+      P.num('thickness', 'Bolt Width', 2.4, 0.8, 8, 0.2, 'Core plasma arc stroke width.', 'px'),
+      P.num('flickerRate', 'Strike Rate', 18, 4, 45, 1, 'Lightning re-strike frequency.', 'Hz'),
+      P.color('color', 'Arc Color', '#60a5fa', 'Electrical glow tint.'),
+    ],
+    ['Free Studio FX', 'Particles', 'Glitch'],
+    true,
+    false
+  ),
+  def(
+    'magic-dust',
+    'Magic Dust',
+    'Particles',
+    'Sprinkles twinkling 4-point star sparkles and shimmering fairy dust drifting softly across the clip.',
+    [
+      P.num('count', 'Sparkle Count', 45, 10, 140, 1, 'Number of twinkling dust & star motes.'),
+      P.num('size', 'Sparkle Size', 8, 3, 22, 1, 'Maximum size of 4-point star glints.', 'px'),
+      P.num('twinkleSpeed', 'Twinkle Rate', 2.4, 0.4, 6, 0.1, 'Speed of star shimmer pulsing.', 'x'),
+      P.num('drift', 'Upward Float', 1.0, 0.1, 4, 0.1, 'Gentle upward fairy-dust drift velocity.', 'x'),
+      P.color('color', 'Dust Hue', '#f5d0fe', 'Primary enchanted sparkle tint.'),
+    ],
+    ['Free Studio FX', 'Particles', 'CapCut Style'],
+    true,
+    false
+  ),
+  def(
+    'bubble-field',
+    'Bubble Field',
+    'Particles',
+    'Rises translucent soap and water bubbles with specular rim highlights and subtle wobble.',
+    [
+      P.num('count', 'Bubble Count', 24, 5, 75, 1, 'Number of rising bubbles.'),
+      P.num('maxSize', 'Max Diameter', 34, 10, 80, 1, 'Largest bubble radius.', 'px'),
+      P.num('speed', 'Rise Speed', 1.1, 0.2, 4, 0.1, 'Buoyancy rise speed.', 'x'),
+      P.num('opacity', 'Opacity', 72, 15, 100, 1, 'Visibility of soap bubble rims & highlights.', '%'),
+      P.color('tint', 'Iridescent Tint', '#7dd3fc', 'Bubble sheen highlight hue.'),
+    ],
+    ['Free Studio FX', 'Particles', 'Environment'],
+    true,
+    false
+  ),
+  def(
+    'smoke-trails',
+    'Smoke Trails',
+    'Particles',
+    'Billows layered curling smoke plumes drifting softly upward with noise turbulence.',
+    [
+      P.num('density', 'Plume Density', 32, 8, 80, 1, 'Number of soft billowing smoke puffs.'),
+      P.num('spread', 'Turbulence Curl', 45, 5, 100, 1, 'Lateral swirl & curl spread.', '%'),
+      P.num('speed', 'Rise Speed', 0.9, 0.2, 3.5, 0.1, 'Plume rise velocity.', 'x'),
+      P.num('opacity', 'Smoke Opacity', 48, 10, 90, 1, 'Atmospheric thickness of smoke.', '%'),
+      P.color('color', 'Smoke Color', '#cbd5e1', 'Tint of curling smoke clouds.'),
+    ],
+    ['Free Studio FX', 'Particles', 'Cinematic'],
+    true,
+    false
+  ),
+  def(
+    'star-field',
+    'Star Field',
+    'Particles',
+    'Flies through a 3D parallax deep-space starfield with adjustable warp speed streaks.',
+    [
+      P.num('stars', 'Star Count', 120, 25, 320, 5, 'Number of stars in 3D space.'),
+      P.num('warpSpeed', 'Warp Speed', 1.4, 0.1, 6, 0.1, 'Forward Z-axis travel speed.', 'x'),
+      P.num('streakLength', 'Warp Streaks', 35, 0, 100, 1, 'Stretches fast stars into hyperspace streaks.', '%'),
+      P.num('centerX', 'Vanishing X', 50, 0, 100, 1, 'Horizontal flight focal point.', '%'),
+      P.num('centerY', 'Vanishing Y', 50, 0, 100, 1, 'Vertical flight focal point.', '%'),
+      P.color('starColor', 'Star Tint', '#e0f2fe', 'Primary starfield hue.'),
+    ],
+    ['Free Studio FX', 'Particles', '3D Effects'],
+    true,
+    false
+  ),
+
+  // --- PART D: CREATIVE MOTION EFFECTS (FREE) ---
+  def(
+    'orbit-motion',
+    'Orbit Motion',
+    'Motion',
+    'Moves the layer smoothly along a customizable circular or elliptical orbital path.',
+    [
+      P.num('radiusX', 'Horizontal Radius', 90, 0, 420, 2, 'Horizontal orbit width in pixels.', 'px'),
+      P.num('radiusY', 'Vertical Radius', 55, 0, 360, 2, 'Vertical orbit height in pixels.', 'px'),
+      P.num('speed', 'Orbit Speed', 0.8, -4, 4, 0.05, 'Cycles per second around the center.', 'Hz'),
+      P.num('phase', 'Start Angle', 0, 0, 360, 5, 'Initial orbital phase angle.', '°'),
+      P.bool('autoBank', 'Auto Rotate Tangent', false, 'Tilts layer gently along its orbital tangent.'),
+    ],
+    ['Free Studio FX', 'Motion', 'Alight Motion Style'],
+    true,
+    false
+  ),
+  def(
+    'spiral-motion',
+    'Spiral Motion',
+    'Motion',
+    'Animates an expanding or inward-contracting spiral trajectory with optional spin.',
+    [
+      P.num('maxRadius', 'Max Spiral Radius', 160, 10, 500, 4, 'Outer spiral radius.', 'px'),
+      P.num('turns', 'Spiral Turns', 2.5, 0.5, 8, 0.25, 'Full revolutions across clip duration.'),
+      P.select('direction', 'Direction', 'inward', [
+        { label: 'Spiral Inward to Center', value: 'inward' },
+        { label: 'Spiral Outward', value: 'outward' },
+      ], 'Whether the layer spirals in or out over time.'),
+      P.num('spinMatch', 'Follow Rotation', 35, -180, 180, 5, 'Additional rotation along spiral progress.', '°'),
+    ],
+    ['Free Studio FX', 'Motion', 'Alight Motion Style'],
+    true,
+    false
+  ),
+  def(
+    'follow-path',
+    'Follow Path',
+    'Motion',
+    'Guides the layer along smooth geometric curves (Figure-8, Bezier Arc, Loop, or Diamond).',
+    [
+      P.select('pathShape', 'Path Curve', 'figure8', [
+        { label: 'Infinity Figure-8', value: 'figure8' },
+        { label: 'Smooth Arc Sweep', value: 'arc' },
+        { label: 'Infinity Loop', value: 'loop' },
+        { label: 'Diamond Circuit', value: 'diamond' },
+      ], 'Parametric motion curve shape.'),
+      P.num('widthAmt', 'Path Width', 140, 10, 500, 5, 'Horizontal travel span.', 'px'),
+      P.num('heightAmt', 'Path Height', 80, 10, 360, 5, 'Vertical travel span.', 'px'),
+      P.num('speed', 'Cycle Speed', 0.6, 0.1, 4, 0.05, 'Rate along the path curve.', 'Hz'),
+      P.bool('orientToPath', 'Orient to Path', false, 'Automatically rotates layer to face direction of travel.'),
+    ],
+    ['Free Studio FX', 'Motion', 'After Effects Style'],
+    true,
+    false
+  ),
+  def(
+    'morph-shape',
+    'Morph Shape',
+    'Motion',
+    'Morphs the layer contour smoothly between organic rounded blobs, diamonds, and squashed aspect curves.',
+    [
+      P.num('morphAmount', 'Morph Intensity', 48, 0, 100, 1, 'Controls organic edge & squash-stretch deformation.', '%'),
+      P.num('speed', 'Morph Speed', 1.4, 0.1, 5, 0.1, 'Speed of continuous contour morphing.', 'x'),
+      P.select('targetShape', 'Contour Bias', 'pill-circle', [
+        { label: 'Organic Blob', value: 'blob' },
+        { label: 'Circle / Pill Morph', value: 'pill-circle' },
+        { label: 'Squircle / Diamond', value: 'squircle' },
+      ], 'Target morphological silhouette shape.'),
+    ],
+    ['Free Studio FX', 'Motion', 'Distortion'],
+    true,
+    false
+  ),
+  def(
+    'perspective-zoom',
+    'Perspective Zoom',
+    'Motion',
+    'Applies exponential optical dolly zoom scaling that accelerates smoothly into focal depth.',
+    [
+      P.num('startZoom', 'Start Scale', 85, 30, 220, 1, 'Starting zoom percentage.', '%'),
+      P.num('endZoom', 'End Scale', 155, 30, 300, 1, 'Ending zoom percentage.', '%'),
+      P.num('curve', 'Exponential Curve', 2.2, 1, 4.5, 0.1, 'Non-linear perspective acceleration exponent.'),
+      P.num('subtleTilt', 'Horizon Tilt', 3, -25, 25, 0.5, 'Optional dramatic dutch tilt across the push-in.', '°'),
+    ],
+    ['Free Studio FX', 'Motion', 'CapCut Style'],
+    true,
+    false
+  ),
+  def(
+    'wave-motion',
+    'Wave Motion',
+    'Motion',
+    'Floats the layer effortlessly on smooth compound harmonic sine waves along X, Y, and tilt.',
+    [
+      P.num('ampX', 'Horizontal Wave', 32, 0, 180, 1, 'Left-right sine drift amplitude.', 'px'),
+      P.num('ampY', 'Vertical Float', 24, 0, 180, 1, 'Up-down bobbing amplitude.', 'px'),
+      P.num('tilt', 'Rocking Tilt', 4.5, 0, 35, 0.5, 'Gentle rotational rocking angle.', '°'),
+      P.num('frequency', 'Wave Speed', 0.9, 0.1, 5, 0.05, 'Harmonic oscillation frequency.', 'Hz'),
+    ],
+    ['Free Studio FX', 'Motion', 'Alight Motion Style'],
+    true,
+    false
+  ),
+  def(
+    'spring-motion',
+    'Spring Motion',
+    'Motion',
+    'Animates with damped harmonic spring overshoot physics for snappy, tactile motion graphics.',
+    [
+      P.num('stiffness', 'Spring Stiffness', 14, 3, 35, 0.5, 'Higher stiffness snaps faster and oscillates quicker.'),
+      P.num('damping', 'Damping', 3.8, 0.8, 12, 0.2, 'Higher damping settles the bounce sooner.'),
+      P.num('entryScale', 'Scale Pop', 38, -80, 120, 2, 'Initial scale spring excursion.', '%'),
+      P.num('entryY', 'Drop Offset', 110, -320, 320, 5, 'Vertical spring drop displacement.', 'px'),
+      P.num('repeatSec', 'Loop Interval', 0, 0, 4, 0.25, 'Re-triggers spring every N seconds (0 = once on entry).', 's'),
+    ],
+    ['Free Studio FX', 'Motion', 'After Effects Style'],
+    true,
+    false
+  ),
+  def(
+    'follow-object',
+    'Follow Object',
+    'Motion',
+    'Links this layer’s position smoothly to follow another timeline clip or tracked motion point.',
+    [
+      P.layerSelect('targetClipId', 'Target Clip to Follow', 'Select the timeline video/image/shape layer whose movement or tracking path this clip follows.'),
+      P.num('followStrength', 'Follow Strength', 100, 0, 150, 1, 'Multiplier applied to target offset movement.', '%'),
+      P.num('offsetX', 'Offset X', 0, -400, 400, 2, 'Persistent horizontal offset relative to target.', 'px'),
+      P.num('offsetY', 'Offset Y', -60, -400, 400, 2, 'Persistent vertical offset relative to target.', 'px'),
+      P.bool('matchScale', 'Follow Scale', false, 'Also inherits the target clip animated scale changes.'),
+    ],
+    ['Free Studio FX', 'Motion', 'After Effects Style'],
+    true,
+    false
+  ),
+
+  // --- PART E: TEXT & GRAPHICS (FREE) ---
+  def(
+    'text-outline-animation',
+    'Text Outline Animation',
+    'Text & Graphics',
+    'Animates a glowing neon contour trace and dash sweep around text glyphs or transparent shape edges.',
+    [
+      P.num('thickness', 'Outline Width', 3, 1, 14, 0.5, 'Thickness of animated contour line.', 'px'),
+      P.num('speed', 'Trace Speed', 1.5, 0.2, 5, 0.1, 'Speed of contour light sweep.', 'x'),
+      P.num('glow', 'Neon Glow', 65, 0, 100, 1, 'Outer neon bloom strength around outline.', '%'),
+      P.color('colorA', 'Trace Color 1', '#a855f7', 'Primary animated outline hue.'),
+      P.color('colorB', 'Trace Color 2', '#38bdf8', 'Accent gradient trace hue.'),
+    ],
+    ['Free Studio FX', 'Text & Graphics', 'Outline'],
+    true,
+    false
+  ),
+  def(
+    'animated-gradient-text',
+    'Animated Gradient Overlay',
+    'Text & Graphics',
+    'Flows a multi-stop iridescent color gradient continuously across opaque text letters or graphics.',
+    [
+      P.color('color1', 'Gradient Stop 1', '#f43f5e', 'First flowing gradient stop.'),
+      P.color('color2', 'Gradient Stop 2', '#a855f7', 'Middle gradient stop.'),
+      P.color('color3', 'Gradient Stop 3', '#38bdf8', 'Final gradient stop.'),
+      P.num('angle', 'Flow Angle', 35, -180, 180, 5, 'Direction of the animated gradient sweep.', '°'),
+      P.num('speed', 'Flow Speed', 1.4, 0.1, 5, 0.1, 'Speed of color shift.', 'x'),
+      P.num('opacity', 'Mix', 88, 0, 100, 1, 'Blend opacity of gradient over layer.', '%'),
+    ],
+    ['Free Studio FX', 'Text & Graphics', 'CapCut Style'],
+    true,
+    false
+  ),
+  def(
+    '3d-extruded-text',
+    '3D Extruded Depth',
+    'Text & Graphics',
+    'Extrudes solid 3D layered depth walls behind text, logos, or transparent PNG graphics.',
+    [
+      P.num('depth', 'Extrusion Depth', 18, 2, 48, 1, 'Number of 3D extruded depth slices.', 'px'),
+      P.num('angle', 'Extrude Angle', 135, -180, 180, 5, '3D projection direction angle.', '°'),
+      P.color('extrudeColor', 'Side Wall Color', '#4c1d95', 'Shaded color of the 3D extruded bevel walls.'),
+      P.color('highlightTint', 'Rim Tint', '#a855f7', 'Front edge accent along extrusion.'),
+      P.num('shadowShade', 'Depth Shading', 70, 0, 100, 1, 'Darkens deeper extrusion layers for realistic 3D relief.', '%'),
+    ],
+    ['Free Studio FX', 'Text & Graphics', '3D Effects'],
+    false,
+    false
+  ),
+  def(
+    'shape-morph-typography',
+    'Shape & Type Elastic Morph',
+    'Text & Graphics',
+    'Applies liquid rubbery squash, stretch, and rhythmic harmonic ripple to typography and graphic shapes.',
+    [
+      P.num('stretch', 'Elastic Stretch', 22, 0, 65, 1, 'Amplitude of rubbery squash-and-stretch oscillation.', '%'),
+      P.num('ripple', 'Liquid Wave', 14, 0, 45, 1, 'Organic wave displacement along edges.', 'px'),
+      P.num('speed', 'Morph Rate', 2.0, 0.2, 6, 0.1, 'Speed of elastic typography morphing.', 'x'),
+    ],
+    ['Free Studio FX', 'Text & Graphics', 'Alight Motion Style'],
+    true,
+    false
+  ),
+  def(
+    'animated-border',
+    'Animated Border',
+    'Text & Graphics',
+    'Draws a chasing neon/gradient frame border or animated HUD corner brackets around the layer.',
+    [
+      P.select('style', 'Border Style', 'neon-chase', [
+        { label: 'Chasing Gradient Frame', value: 'neon-chase' },
+        { label: 'HUD Corner Brackets', value: 'brackets' },
+        { label: 'Dashed Pulse Frame', value: 'dashed' },
+      ], 'Visual frame border geometry.'),
+      P.num('thickness', 'Stroke Width', 6, 1, 24, 1, 'Frame border width.', 'px'),
+      P.num('inset', 'Padding Inset', 12, 0, 80, 2, 'Distance inward from canvas edges.', 'px'),
+      P.num('radius', 'Corner Radius', 16, 0, 120, 2, 'Border corner rounding.', 'px'),
+      P.num('speed', 'Chase Speed', 1.6, 0.2, 5, 0.1, 'Animation speed along perimeter.', 'x'),
+      P.color('colorA', 'Color 1', '#8b5cf6', 'Primary border hue.'),
+      P.color('colorB', 'Color 2', '#38bdf8', 'Secondary chasing gradient hue.'),
+    ],
+    ['Free Studio FX', 'Text & Graphics', 'Outline'],
+    true,
+    false
+  ),
+
+  // --- PART F: COMPOSITING EFFECTS (FREE) ---
+  def(
+    'luma-matte',
+    'Luma Matte',
+    'Compositing',
+    'Uses luminance from a chosen source clip (or procedural gradient) to drive this layer’s transparency matte.',
+    [
+      P.layerSelect('matteClipId', 'Matte Source Layer', 'Pick a layer whose brightness acts as transparency mask (blank uses procedural gradient matte).'),
+      P.num('threshold', 'Matte Black Point', 15, 0, 90, 1, 'Brightness cutoff becoming fully transparent.', '%'),
+      P.num('contrast', 'Matte Contrast', 135, 50, 260, 5, 'Sharpness between opaque and transparent regions.', '%'),
+      P.bool('invert', 'Invert Luma Matte', false, 'Swaps bright opaque areas with dark transparent areas.'),
+    ],
+    ['Free Studio FX', 'Compositing', 'Masking'],
+    false,
+    false
+  ),
+  def(
+    'alpha-matte',
+    'Alpha Matte',
+    'Compositing',
+    'Clips this layer strictly inside another clip’s alpha silhouette (or centered procedural spotlight).',
+    [
+      P.layerSelect('matteClipId', 'Matte Alpha Layer', 'Pick a text, shape, sticker, or keyed clip whose alpha defines visibility.'),
+      P.num('feather', 'Matte Feather', 4, 0, 40, 1, 'Softens matte alpha boundaries.', 'px'),
+      P.bool('invert', 'Invert Alpha Matte', false, 'Turns matte into an alpha cutout hole.'),
+    ],
+    ['Free Studio FX', 'Compositing', 'Masking'],
+    false,
+    false
+  ),
+  def(
+    'edge-wrap',
+    'Edge Wrap (Light Wrap)',
+    'Compositing',
+    'Samples bright colors from layers underneath and wraps them gently around foreground alpha edges for seamless compositing.',
+    [
+      P.num('wrapWidth', 'Wrap Distance', 14, 2, 48, 1, 'How far background light bleeds inward over foreground edges.', 'px'),
+      P.num('intensity', 'Wrap Intensity', 70, 0, 150, 1, 'Strength of composited background edge illumination.', '%'),
+      P.num('threshold', 'Bg Light Threshold', 25, 0, 85, 1, 'Minimum background brightness wrapped around edges.', '%'),
+    ],
+    ['Free Studio FX', 'Compositing', 'After Effects Style'],
+    false,
+    false
+  ),
+  def(
+    'layer-echo',
+    'Layer Echo',
+    'Compositing',
+    'Creates temporal motion-history echo copies trailing behind the layer over time with stepped decay and tint.',
+    [
+      P.num('echoCount', 'Echo Steps', 5, 1, 10, 1, 'Number of temporal ghost echo frames.'),
+      P.num('delaySec', 'Time Step', 0.08, 0.02, 0.35, 0.01, 'Time delay between consecutive echo copies.', 's'),
+      P.num('decay', 'Fade Decay', 68, 20, 95, 1, 'Opacity retention per older echo frame.', '%'),
+      P.num('scaleStep', 'Zoom Trail', -3, -15, 15, 0.5, 'Scale offset per older echo frame.', '%'),
+      P.color('tint', 'Echo Tint', '#a855f7', 'Color tint blended onto trailing echoes.'),
+    ],
+    ['Free Studio FX', 'Compositing', 'Time Effects'],
+    true,
+    false
+  ),
+  def(
+    'alpha-glow',
+    'Alpha Glow',
+    'Compositing',
+    'Extracts the exact alpha silhouette of text, overlays, or keyed subjects to emit crisp outer or inner neon glow.',
+    [
+      P.num('radius', 'Glow Radius', 18, 2, 60, 1, 'Spread distance of alpha silhouette glow.', 'px'),
+      P.num('intensity', 'Intensity', 85, 0, 200, 1, 'Brightness of alpha-driven glow.', '%'),
+      P.color('color', 'Glow Color', '#c084fc', 'Alpha halo color.'),
+      P.bool('innerGlow', 'Inner Edge Mode', false, 'Focuses glow inward from transparent boundaries.'),
+    ],
+    ['Free Studio FX', 'Compositing', 'Glow'],
+    false,
+    false
+  ),
+  def(
+    'layer-projection',
+    'Layer Projection',
+    'Compositing',
+    'Projects the layer onto an angled spotlight plane with realistic horizon foreshortening and ground cast.',
+    [
+      P.num('tiltAngle', 'Plane Tilt', 34, -65, 65, 1, 'Forward/backward projective plane slant angle.', '°'),
+      P.num('skew', 'Perspective Pan', 14, -50, 50, 1, 'Horizontal vanishing perspective slant.', '°'),
+      P.num('spotlight', 'Spotlight Vignette', 45, 0, 100, 1, 'Adds dramatic projector beam falloff.', '%'),
+      P.num('distanceGlow', 'Floor Reflection', 30, 0, 100, 1, 'Subtle bottom plane cast bounce.', '%'),
+    ],
+    ['Free Studio FX', 'Compositing', '3D Effects'],
+    false,
+    false
   ),
 ];
 

@@ -5,6 +5,7 @@ import { getFilterDefinition } from '../data/filtersCatalog';
 import { BUILTIN_PRESETS } from '../data/presetsAndTemplates';
 import { createEffectDefaultParams, getEffectDefinition } from '../effects/effectRegistry';
 import { ensureMediaLoaded, importMediaFile, releaseMediaFromMemory } from '../engine/mediaLoader';
+import { analyzeProjectAudioForBeats, findNearestBeatTime } from '../engine/beatEngine';
 import { auth, signInWithGoogleForCommunity } from '../firebase';
 import {
   clearAutosaveSnapshot,
@@ -34,6 +35,9 @@ import {
 } from '../storage/premiumService';
 import { getTransitionDefinition } from '../transitions/transitionRegistry';
 import {
+  BeatDetectionSettings,
+  BeatMarker,
+  BeatSyncConfig,
   BlendMode,
   BlendPreset,
   Clip,
@@ -56,6 +60,8 @@ import {
   VexoraSettings,
 } from '../types/vexora';
 import {
+  createDefaultBeatSettings,
+  createDefaultBeatSyncConfig,
   createDefaultClip,
   createDefaultSettings,
   createDefaultShapeStyle,
@@ -248,6 +254,19 @@ interface VexoraContextValue {
   pastePropertyKeyframes: (clipId: string, targetPropKey: string) => void;
   hasCopiedPropertyKeyframes: boolean;
   copiedPropertySource: string | null;
+
+  // Free Beat Detection & Beat Sync Engine
+  addBeatMarkerAtPlayhead: (atTime?: number, isStrong?: boolean) => void;
+  updateBeatMarker: (markerId: string, patch: Partial<BeatMarker>, recordHistory?: boolean) => void;
+  deleteBeatMarker: (markerId: string) => void;
+  clearBeatMarkers: (sourceOnly?: 'auto' | 'manual') => void;
+  updateBeatSettings: (patch: Partial<BeatDetectionSettings>) => void;
+  toggleBeatSnapping: () => void;
+  runAutoBeatDetection: (onProgress?: (pct: number) => void) => Promise<{ count: number; bpm: number }>;
+  autoCutClipAtBeats: (clipId?: string, strongOnly?: boolean) => void;
+  snapSelectedKeyframesToBeats: (clipId?: string, strongOnly?: boolean) => void;
+  snapClipTransitionsToBeats: (clipId?: string) => void;
+  applyBeatPulseToClip: (clipId: string, patch: Partial<BeatSyncConfig>) => void;
 
   // VEXORA Premium Pass
   authUser: User | null;
@@ -1997,8 +2016,225 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           .sort((a, b) => a.time - b.time),
       },
     }));
-    notify(`Pasted ${copiedPropKeyframes.keyframes.length} keyframe(s) onto ${targetPropKey}.`, 'success');
+    notify(`Pasted ${copiedPropKeyframes.keyframes.length} keyframe(s) onto ${targetPropKeyframes}.`, 'success');
   }, [copiedPropKeyframes, notify, updateClip]);
+
+  // Free Beat Detection & Beat Sync Actions (100% Free — never gated by Premium)
+  const addBeatMarkerAtPlayhead = useCallback((atTime?: number, isStrong = true) => {
+    if (!projectRef.current) return;
+    const targetT = Math.max(0, Number(((atTime ?? playheadTimeRef.current)).toFixed(4)));
+    commitProjectChange((p) => {
+      const existing = p.beatMarkers || [];
+      const near = existing.find((m) => Math.abs(m.time - targetT) < 0.03);
+      if (near) return p;
+      const marker: BeatMarker = {
+        id: generateId('beat'),
+        time: targetT,
+        strength: isStrong ? 1 : 0.65,
+        source: 'manual',
+        isStrong,
+        color: p.beatSettings?.markerColor || '#f43f5e',
+      };
+      const next = [...existing, marker].sort((a, b) => a.time - b.time);
+      return { ...p, beatMarkers: next };
+    });
+    notify(`Added beat marker at ${targetT.toFixed(2)}s.`, 'success');
+  }, [commitProjectChange, notify]);
+
+  const updateBeatMarker = useCallback((markerId: string, patch: Partial<BeatMarker>, recordHistory = true) => {
+    commitProjectChange((p) => {
+      const next = (p.beatMarkers || [])
+        .map((m) => (m.id === markerId ? { ...m, ...patch } : m))
+        .sort((a, b) => a.time - b.time);
+      return { ...p, beatMarkers: next };
+    }, recordHistory);
+  }, [commitProjectChange]);
+
+  const deleteBeatMarker = useCallback((markerId: string) => {
+    commitProjectChange((p) => ({
+      ...p,
+      beatMarkers: (p.beatMarkers || []).filter((m) => m.id !== markerId),
+    }));
+  }, [commitProjectChange]);
+
+  const clearBeatMarkers = useCallback((sourceOnly?: 'auto' | 'manual') => {
+    commitProjectChange((p) => ({
+      ...p,
+      beatMarkers: sourceOnly
+        ? (p.beatMarkers || []).filter((m) => m.source !== sourceOnly)
+        : [],
+    }));
+    notify(sourceOnly ? `Cleared ${sourceOnly} beat markers.` : 'Cleared all beat markers.', 'info');
+  }, [commitProjectChange, notify]);
+
+  const updateBeatSettings = useCallback((patch: Partial<BeatDetectionSettings>) => {
+    commitProjectChange((p) => {
+      const nextSettings = { ...(p.beatSettings || createDefaultBeatSettings()), ...patch };
+      const nextMarkers = patch.markerColor
+        ? (p.beatMarkers || []).map((m) => (m.source === 'auto' ? { ...m, color: patch.markerColor! } : m))
+        : p.beatMarkers;
+      return {
+        ...p,
+        beatSettings: nextSettings,
+        beatMarkers: nextMarkers,
+      };
+    }, false);
+  }, [commitProjectChange]);
+
+  const toggleBeatSnapping = useCallback(() => {
+    commitProjectChange((p) => ({
+      ...p,
+      beatSnapping: !(p.beatSnapping ?? true),
+    }), false);
+  }, [commitProjectChange]);
+
+  const runAutoBeatDetection = useCallback(async (onProgress?: (pct: number) => void): Promise<{ count: number; bpm: number }> => {
+    const cur = projectRef.current;
+    if (!cur) return { count: 0, bpm: 0 };
+    const cfg = cur.beatSettings || createDefaultBeatSettings();
+    const res = await analyzeProjectAudioForBeats(cur, cfg, onProgress);
+    if (res.trackClipCount === 0) {
+      notify('Add an audio clip or video with audio track first to detect beats.', 'info');
+      return { count: 0, bpm: 0 };
+    }
+    if (res.markers.length === 0) {
+      notify('No clear beats detected — try increasing Sensitivity or lowering Min Strength.', 'info');
+      return { count: 0, bpm: 0 };
+    }
+    commitProjectChange((p) => {
+      const manualMarkers = (p.beatMarkers || []).filter((m) => m.source === 'manual');
+      const merged = [...manualMarkers, ...res.markers].sort((a, b) => a.time - b.time);
+      return {
+        ...p,
+        beatMarkers: merged,
+        beatSettings: { ...(p.beatSettings || createDefaultBeatSettings()), estimatedBpm: res.estimatedBpm },
+      };
+    });
+    notify(
+      `Detected ${res.markers.length} beats${res.estimatedBpm > 0 ? ` (~${res.estimatedBpm} BPM)` : ''}!`,
+      'success'
+    );
+    return { count: res.markers.length, bpm: res.estimatedBpm };
+  }, [commitProjectChange, notify]);
+
+  const autoCutClipAtBeats = useCallback((clipId?: string, strongOnly = false) => {
+    const cur = projectRef.current;
+    if (!cur) return;
+    const id = clipId || selectedClipId;
+    const target = cur.clips.find((c) => c.id === id);
+    if (!target) {
+      notify('Select a clip on the timeline first to cut on beats.', 'info');
+      return;
+    }
+    if (target.locked) {
+      notify('Unlock this clip before auto-cutting on beats.', 'info');
+      return;
+    }
+    const markers = (cur.beatMarkers || []).filter((m) => (!strongOnly || m.isStrong));
+    const cutPoints = markers
+      .map((m) => m.time)
+      .filter((t) => t > target.startTime + 0.12 && t < target.startTime + target.duration - 0.12)
+      .sort((a, b) => a - b);
+
+    // Filter out cuts closer than 0.12s
+    const filteredCuts: number[] = [];
+    let lastCut = target.startTime;
+    for (const t of cutPoints) {
+      if (t - lastCut >= 0.12 && target.startTime + target.duration - t >= 0.12) {
+        filteredCuts.push(t);
+        lastCut = t;
+      }
+    }
+    if (filteredCuts.length === 0) {
+      notify('No beat markers inside this clip bounds to cut at.', 'info');
+      return;
+    }
+
+    const bounds = [target.startTime, ...filteredCuts, target.startTime + target.duration];
+    const pieces: Clip[] = [];
+    for (let i = 0; i < bounds.length - 1; i++) {
+      const s = bounds[i];
+      const e = bounds[i + 1];
+      const offsetFromOrig = s - target.startTime;
+      pieces.push({
+        ...structuredClone(target),
+        id: i === 0 ? target.id : generateId('clp'),
+        startTime: s,
+        duration: Math.max(0.08, e - s),
+        sourceStart: target.sourceStart + offsetFromOrig * (target.speed || 1),
+      });
+    }
+
+    commitProjectChange((p) => ({
+      ...p,
+      clips: [...p.clips.filter((c) => c.id !== target.id), ...pieces],
+    }));
+    setSelectedClipId(pieces[0].id);
+    notify(`Auto-cut "${target.name}" into ${pieces.length} beat-synced segments!`, 'success');
+  }, [commitProjectChange, notify, selectedClipId, setSelectedClipId]);
+
+  const snapSelectedKeyframesToBeats = useCallback((clipId?: string, strongOnly = false) => {
+    const cur = projectRef.current;
+    if (!cur) return;
+    const id = clipId || selectedClipId;
+    const target = cur.clips.find((c) => c.id === id);
+    if (!target) {
+      notify('Select a clip with keyframes to snap to beats.', 'info');
+      return;
+    }
+    const markers = (cur.beatMarkers || []).filter((m) => !strongOnly || m.isStrong);
+    if (markers.length === 0) {
+      notify('Detect or add beat markers first.', 'info');
+      return;
+    }
+    let snappedCount = 0;
+    const nextKf: Record<string, Keyframe[]> = {};
+    for (const [propKey, list] of Object.entries(target.keyframes || {})) {
+      nextKf[propKey] = list
+        .map((kf) => {
+          const absTime = target.startTime + kf.time;
+          const nearest = findNearestBeatTime(markers, absTime, 1.5);
+          if (!nearest) return kf;
+          const rel = clamp(nearest.time - target.startTime, 0, target.duration);
+          if (Math.abs(rel - kf.time) > 0.002) snappedCount++;
+          return { ...kf, time: Number(rel.toFixed(4)) };
+        })
+        .sort((a, b) => a.time - b.time);
+    }
+    updateClip(target.id, (c) => ({ ...c, keyframes: nextKf }));
+    notify(`Snapped ${snappedCount} keyframe(s) to nearby beats.`, 'success');
+  }, [notify, selectedClipId, updateClip]);
+
+  const snapClipTransitionsToBeats = useCallback((clipId?: string) => {
+    const cur = projectRef.current;
+    if (!cur) return;
+    const id = clipId || selectedClipId;
+    const target = cur.clips.find((c) => c.id === id);
+    const markers = cur.beatMarkers || [];
+    if (!target || markers.length === 0) {
+      notify('Select a clip and ensure beat markers exist first.', 'info');
+      return;
+    }
+    const nearestStart = findNearestBeatTime(markers, target.startTime, 1.5);
+    const nextStart = nearestStart ? nearestStart.time : target.startTime;
+    const nearestEnd = findNearestBeatTime(markers, nextStart + target.duration, 1.5);
+    const nextDur = nearestEnd && nearestEnd.time > nextStart + 0.15 ? nearestEnd.time - nextStart : target.duration;
+
+    updateClip(target.id, (c) => ({
+      ...c,
+      startTime: Number(nextStart.toFixed(4)),
+      duration: Number(nextDur.toFixed(4)),
+      beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), transitionOnBeat: true },
+    }));
+    notify('Aligned clip boundaries & transitions to beats.', 'success');
+  }, [notify, selectedClipId, updateClip]);
+
+  const applyBeatPulseToClip = useCallback((clipId: string, patch: Partial<BeatSyncConfig>) => {
+    updateClip(clipId, (c) => ({
+      ...c,
+      beatSync: { ...(c.beatSync || createDefaultBeatSyncConfig()), ...patch },
+    }), false);
+  }, [updateClip]);
 
   const allPresets = useMemo(() => [...customPresets, ...BUILTIN_PRESETS], [customPresets]);
 
@@ -2142,6 +2378,17 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     pastePropertyKeyframes,
     hasCopiedPropertyKeyframes: Boolean(copiedPropKeyframes),
     copiedPropertySource: copiedPropKeyframes?.sourceProp || null,
+    addBeatMarkerAtPlayhead,
+    updateBeatMarker,
+    deleteBeatMarker,
+    clearBeatMarkers,
+    updateBeatSettings,
+    toggleBeatSnapping,
+    runAutoBeatDetection,
+    autoCutClipAtBeats,
+    snapSelectedKeyframesToBeats,
+    snapClipTransitionsToBeats,
+    applyBeatPulseToClip,
     authUser,
     premiumStatus,
     premiumConfig,
@@ -2283,6 +2530,17 @@ export const VexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     copyPropertyKeyframes,
     pastePropertyKeyframes,
     copiedPropKeyframes,
+    addBeatMarkerAtPlayhead,
+    updateBeatMarker,
+    deleteBeatMarker,
+    clearBeatMarkers,
+    updateBeatSettings,
+    toggleBeatSnapping,
+    runAutoBeatDetection,
+    autoCutClipAtBeats,
+    snapSelectedKeyframesToBeats,
+    snapClipTransitionsToBeats,
+    applyBeatPulseToClip,
     authUser,
     premiumStatus,
     premiumConfig,

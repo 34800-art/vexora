@@ -1,6 +1,6 @@
-import { AudioSettings, Clip, Track } from '../types/vexora';
+import { AudioSettings, AudioVolumeEnvelopePoint, Clip, Track } from '../types/vexora';
 import { getAnimatedNumber } from '../utils/keyframes';
-import { clamp } from '../utils/math';
+import { clamp, lerp } from '../utils/math';
 
 const decodedBufferCache = new Map<string, AudioBuffer>();
 let sharedAudioCtx: AudioContext | null = null;
@@ -52,33 +52,182 @@ export function extractWaveformPeaks(buffer: AudioBuffer, targetSamples = 140): 
   return peaks.map((p) => clamp(p / maxPeak, 0.04, 1));
 }
 
+export function applyFadeCurveShape(t: number, curve: AudioSettings['fadeCurve'] = 'linear'): number {
+  const x = clamp(t, 0, 1);
+  if (curve === 'exponential') return x * x;
+  if (curve === 's-curve') return x * x * (3 - 2 * x);
+  return x;
+}
+
+export function evaluateVolumeEnvelope(
+  points: AudioVolumeEnvelopePoint[] | undefined,
+  localTime: number
+): number {
+  if (!points || points.length === 0) return 1;
+  const sorted = [...points].sort((a, b) => a.time - b.time);
+  if (localTime <= sorted[0].time) return clamp(sorted[0].value, 0, 2);
+  if (localTime >= sorted[sorted.length - 1].time) return clamp(sorted[sorted.length - 1].value, 0, 2);
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (localTime >= a.time && localTime <= b.time) {
+      const span = Math.max(0.0001, b.time - a.time);
+      const frac = (localTime - a.time) / span;
+      return clamp(lerp(a.value, b.value, frac), 0, 2);
+    }
+  }
+  return 1;
+}
+
+export function computePanAtTime(
+  audio: AudioSettings,
+  localTime: number,
+  duration: number,
+  kfPan?: number
+): number {
+  if (!audio.panAutoEnabled) {
+    return clamp(kfPan ?? audio.pan ?? 0, -1, 1);
+  }
+  const pStart = clamp(audio.panStart ?? -0.8, -1, 1);
+  const pEnd = clamp(audio.panEnd ?? 0.8, -1, 1);
+  const t = clamp(localTime / Math.max(0.05, duration), 0, 1);
+  const curve = audio.panCurve || 'linear';
+  if (curve === 'sine') {
+    const wave = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 - Math.PI / 2);
+    return clamp(lerp(pStart, pEnd, wave), -1, 1);
+  }
+  if (curve === 'ease-in-out') {
+    const smooth = t * t * (3 - 2 * t);
+    return clamp(lerp(pStart, pEnd, smooth), -1, 1);
+  }
+  return clamp(lerp(pStart, pEnd, t), -1, 1);
+}
+
+export function computeMidSideGains(stereoWidth = 100, monoBlend = 0): { midGain: number; sideGain: number } {
+  const widthScale = clamp(stereoWidth / 100, 0, 2.5);
+  const monoFactor = 1 - clamp(monoBlend / 100, 0, 1);
+  return {
+    midGain: 1,
+    sideGain: widthScale * monoFactor,
+  };
+}
+
+export function computeDuckingGainAtTime(sidechainRms: number, audio: AudioSettings): number {
+  if (!audio.duckingEnabled) return 1;
+  const db = 20 * Math.log10(Math.max(1e-5, sidechainRms));
+  const threshold = audio.duckingThreshold ?? -24;
+  if (db <= threshold) return 1;
+  const excess = clamp((db - threshold) / Math.max(3, Math.abs(threshold) * 0.5), 0, 1);
+  const maxDuck = clamp((audio.duckingAmount ?? 55) / 100, 0, 0.95);
+  return clamp(1 - maxDuck * Math.min(1, excess * 1.4 + 0.25), 0.05, 1);
+}
+
+export function computeAudioGateProfile(
+  samples: Float32Array,
+  sampleRate: number,
+  thresholdDb = -42,
+  rangeDb = -48,
+  holdMs = 80,
+  stepSec = 0.02
+): Float32Array {
+  const hop = Math.max(32, Math.floor(sampleRate * stepSec));
+  const steps = Math.max(1, Math.ceil(samples.length / hop));
+  const out = new Float32Array(steps);
+  const minGain = Math.pow(10, clamp(rangeDb, -60, 0) / 20);
+  const holdSteps = Math.max(1, Math.round((holdMs / 1000) / stepSec));
+  let holdRemaining = 0;
+  let curGain = 1;
+
+  for (let s = 0; s < steps; s++) {
+    const start = s * hop;
+    const end = Math.min(samples.length, start + hop);
+    let sumSq = 0;
+    const len = Math.max(1, end - start);
+    for (let i = start; i < end; i++) {
+      sumSq += samples[i] * samples[i];
+    }
+    const rms = Math.sqrt(sumSq / len);
+    const db = 20 * Math.log10(Math.max(1e-5, rms));
+    let targetGain = minGain;
+    if (db >= thresholdDb) {
+      targetGain = 1;
+      holdRemaining = holdSteps;
+    } else if (holdRemaining > 0) {
+      targetGain = 1;
+      holdRemaining--;
+    }
+    const coeff = targetGain > curGain ? 0.65 : 0.25;
+    curGain = curGain + (targetGain - curGain) * coeff;
+    out[s] = clamp(curGain, minGain, 1);
+  }
+  return out;
+}
+
+export function createReversedRangeAudioBuffer(
+  ctx: BaseAudioContext,
+  buf: AudioBuffer,
+  reverseStart = 0,
+  reverseEnd = 1
+): AudioBuffer {
+  const rev = ctx.createBuffer(buf.numberOfChannels, buf.length, buf.sampleRate);
+  const sNorm = clamp(Math.min(reverseStart, reverseEnd), 0, 1);
+  const eNorm = clamp(Math.max(reverseStart, reverseEnd), 0, 1);
+  const startIdx = Math.floor(sNorm * buf.length);
+  const endIdx = Math.min(buf.length - 1, Math.max(startIdx, Math.ceil(eNorm * buf.length) - 1));
+
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+    const src = buf.getChannelData(ch);
+    const dst = rev.getChannelData(ch);
+    dst.set(src);
+    for (let i = startIdx; i <= endIdx; i++) {
+      dst[i] = src[endIdx - (i - startIdx)];
+    }
+  }
+  return rev;
+}
+
 export function computeClipAudioGainAtTime(clip: Clip, localTime: number, trackMuted: boolean): number {
   if (trackMuted || clip.audio.muted || clip.hidden) return 0;
   const baseVol = getAnimatedNumber(clip.keyframes, 'audio.volume', localTime, clip.audio.volume);
   const gainLinear = Math.pow(10, (clip.audio.gainDb || 0) / 20);
-  let env = 1;
+  const envMult = evaluateVolumeEnvelope(clip.audio.volumeEnvelope, localTime);
+  const fadeCurve = clip.audio.fadeCurve || 'linear';
+  const fadeStart = clamp(clip.audio.fadeStartVol ?? 0, 0, 1);
+  const fadeEnd = clamp(clip.audio.fadeEndVol ?? 0, 0, 1);
+
+  let env = envMult;
   if (clip.audio.fadeIn > 0 && localTime < clip.audio.fadeIn) {
-    env *= clamp(localTime / clip.audio.fadeIn, 0, 1);
+    const p = applyFadeCurveShape(localTime / clip.audio.fadeIn, fadeCurve);
+    env *= lerp(fadeStart, 1, p);
   }
   const timeToEnd = clip.duration - localTime;
   if (clip.audio.fadeOut > 0 && timeToEnd < clip.audio.fadeOut) {
-    env *= clamp(timeToEnd / clip.audio.fadeOut, 0, 1);
+    const p = applyFadeCurveShape(timeToEnd / clip.audio.fadeOut, fadeCurve);
+    env *= lerp(fadeEnd, 1, p);
   }
   return clamp(baseVol * gainLinear * env, 0, 4);
 }
 
 /**
  * Measures active audio amplitude at a timeline timestamp directly from decoded AudioBuffers
- * so Audio-Reactive effects work deterministically in both Preview and Offline Export!
+ * so Audio-Reactive effects & Audio Ducking sidechain work deterministically!
  */
-export function sampleProjectAudioEnergy(clips: Clip[], tracks: Track[], time: number): number {
+export function sampleProjectAudioEnergy(
+  clips: Clip[],
+  tracks: Track[],
+  time: number,
+  options?: { excludeClipId?: string; onlyTrackId?: string }
+): number {
   const anySolo = tracks.some((t) => t.solo);
   let energy = 0;
   for (const clip of clips) {
     if (!clip.mediaId) continue;
+    if (options?.excludeClipId && clip.id === options.excludeClipId) continue;
+    if (options?.onlyTrackId && options.onlyTrackId !== 'all' && clip.trackId !== options.onlyTrackId) continue;
+
     const track = tracks.find((t) => t.id === clip.trackId);
     if (!track) continue;
-    if (anySolo && !track.solo) continue;
+    if (!options?.onlyTrackId && anySolo && !track.solo) continue;
     if (track.muted || clip.audio.muted) continue;
     if (time < clip.startTime || time > clip.startTime + clip.duration) continue;
 
@@ -88,8 +237,10 @@ export function sampleProjectAudioEnergy(clips: Clip[], tracks: Track[], time: n
     const gain = computeClipAudioGainAtTime(clip, localTime, track.muted);
     if (gain <= 0.001) continue;
 
-    const srcTime = clip.sourceStart + localTime * (clip.speed || 1);
-    const sampleIdx = Math.floor((srcTime % buf.duration) * buf.sampleRate);
+    const pitchTotalSt = (clip.audio.pitchSemitones || 0) + (clip.audio.pitchCents || 0) / 100;
+    const rate = clamp((clip.audio.speed || 1) * Math.pow(2, pitchTotalSt / 12), 0.25, 4);
+    const srcTime = clip.sourceStart + localTime * rate;
+    const sampleIdx = Math.floor((srcTime % Math.max(0.01, buf.duration)) * buf.sampleRate);
     const data = buf.getChannelData(0);
     let sumSq = 0;
     const win = 512;
@@ -136,7 +287,10 @@ export function buildAudioChain(
   sourceNode: AudioNode,
   destination: AudioNode,
   audio: AudioSettings,
-  gainValue: number
+  gainValue: number,
+  options?: {
+    panAutomations?: { time: number; pan: number }[];
+  }
 ): void {
   let tail: AudioNode = sourceNode;
 
@@ -193,21 +347,100 @@ export function buildAudioChain(
     tail = ws;
   }
 
-  // Compressor / Limiter
-  if (audio.compressorRatio > 1.05 || audio.limiterEnabled) {
+  // Stereo Width (Mid-Side matrix) + Mono Blend
+  const stereoWidth = audio.stereoWidth ?? 100;
+  const monoBlend = audio.monoBlend ?? 0;
+  if (
+    (Math.abs(stereoWidth - 100) > 1 || monoBlend > 1) &&
+    typeof ctx.createChannelSplitter === 'function' &&
+    typeof ctx.createChannelMerger === 'function'
+  ) {
+    const { sideGain } = computeMidSideGains(stereoWidth, monoBlend);
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+
+    const midL = ctx.createGain();
+    const midR = ctx.createGain();
+    midL.gain.value = 0.5;
+    midR.gain.value = 0.5;
+
+    const sideFromL = ctx.createGain();
+    const sideFromR = ctx.createGain();
+    sideFromL.gain.value = 0.5 * sideGain;
+    sideFromR.gain.value = -0.5 * sideGain;
+
+    const invSide = ctx.createGain();
+    invSide.gain.value = -1;
+
+    tail.connect(splitter);
+    splitter.connect(midL, 0);
+    splitter.connect(midR, 1);
+    splitter.connect(sideFromL, 0);
+    splitter.connect(sideFromR, 1);
+
+    // M into both L and R
+    midL.connect(merger, 0, 0);
+    midR.connect(merger, 0, 0);
+    midL.connect(merger, 0, 1);
+    midR.connect(merger, 0, 1);
+
+    // +S into L, -S into R
+    sideFromL.connect(merger, 0, 0);
+    sideFromR.connect(merger, 0, 0);
+    sideFromL.connect(invSide);
+    sideFromR.connect(invSide);
+    invSide.connect(merger, 0, 1);
+
+    tail = merger;
+  }
+
+  // Compressor
+  if (audio.compressorRatio > 1.05) {
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = audio.limiterEnabled ? Math.min(-1, audio.compressorThreshold) : audio.compressorThreshold;
-    comp.ratio.value = audio.limiterEnabled ? Math.max(audio.compressorRatio, 12) : audio.compressorRatio;
+    comp.threshold.value = audio.compressorThreshold;
+    comp.ratio.value = audio.compressorRatio;
     comp.attack.value = 0.005;
     comp.release.value = 0.15;
     tail.connect(comp);
     tail = comp;
   }
 
-  // Stereo Panner
-  if (Math.abs(audio.pan) > 0.01 && typeof ctx.createStereoPanner === 'function') {
+  // Dedicated Peak Limiter Controls (pre-gain + brickwall compressor + ceiling trim)
+  if (audio.limiterEnabled) {
+    const inputGainDb = clamp(audio.limiterInputGainDb ?? 0, 0, 18);
+    if (inputGainDb > 0.05) {
+      const pre = ctx.createGain();
+      pre.gain.value = Math.pow(10, inputGainDb / 20);
+      tail.connect(pre);
+      tail = pre;
+    }
+    const ceiling = clamp(audio.limiterCeilingDb ?? -1, -18, 0);
+    const lim = ctx.createDynamicsCompressor();
+    lim.threshold.value = ceiling;
+    lim.knee.value = 0;
+    lim.ratio.value = 20;
+    lim.attack.value = 0.001;
+    lim.release.value = clamp((audio.limiterReleaseMs ?? 120) / 1000, 0.02, 0.8);
+    tail.connect(lim);
+    tail = lim;
+  }
+
+  // Stereo Panner (Static + Balance + Pan Automation)
+  const balanceOffset = clamp((audio.stereoBalance ?? 0) / 100, -1, 1);
+  const staticPan = clamp((audio.pan || 0) + balanceOffset, -1, 1);
+  if (
+    (Math.abs(staticPan) > 0.01 || (options?.panAutomations && options.panAutomations.length > 0)) &&
+    typeof ctx.createStereoPanner === 'function'
+  ) {
     const panner = ctx.createStereoPanner();
-    panner.pan.value = clamp(audio.pan, -1, 1);
+    panner.pan.value = staticPan;
+    if (options?.panAutomations && options.panAutomations.length > 0) {
+      options.panAutomations.forEach((pt, idx) => {
+        const val = clamp(pt.pan + balanceOffset, -1, 1);
+        if (idx === 0) panner.pan.setValueAtTime(val, pt.time);
+        else panner.pan.linearRampToValueAtTime(val, pt.time);
+      });
+    }
     tail.connect(panner);
     tail = panner;
   }
@@ -246,6 +479,80 @@ export function buildAudioChain(
   masterGain.connect(destination);
 }
 
+function scheduleClipEnvelopeAndDucking(
+  gainNode: GainNode,
+  clip: Clip,
+  allClips: Clip[],
+  tracks: Track[],
+  buf: AudioBuffer,
+  audioCtxStartTime: number,
+  offsetInClip: number,
+  remaining: number,
+  rate: number
+): { panAutomations: { time: number; pan: number }[] } {
+  const stepSec = 0.04;
+  const totalSteps = Math.max(2, Math.ceil(remaining / stepSec));
+  const panAutomations: { time: number; pan: number }[] = [];
+
+  // Pre-compute Gate profile if enabled
+  let gateProfile: Float32Array | null = null;
+  if (clip.audio.gateEnabled) {
+    gateProfile = computeAudioGateProfile(
+      buf.getChannelData(0),
+      buf.sampleRate,
+      clip.audio.gateThresholdDb ?? -42,
+      clip.audio.gateRangeDb ?? -48,
+      clip.audio.gateHoldMs ?? 80,
+      0.02
+    );
+  }
+
+  let duckState = 1;
+  const attackAlpha = clamp(stepSec / Math.max(0.01, (clip.audio.duckingAttackMs ?? 40) / 1000), 0.05, 1);
+  const releaseAlpha = clamp(stepSec / Math.max(0.03, (clip.audio.duckingReleaseMs ?? 240) / 1000), 0.03, 1);
+
+  for (let i = 0; i <= totalSteps; i++) {
+    const dt = Math.min(remaining, i * stepSec);
+    const localT = offsetInClip + dt;
+    const timelineT = clip.startTime + localT;
+    const ctxT = audioCtxStartTime + dt;
+
+    let gain = computeClipAudioGainAtTime(clip, localT, false);
+
+    // Apply Gate
+    if (gateProfile) {
+      const srcT = clip.sourceStart + localT * rate;
+      const gIdx = clamp(Math.floor(((srcT % Math.max(0.01, buf.duration)) / 0.02)), 0, gateProfile.length - 1);
+      gain *= gateProfile[gIdx];
+    }
+
+    // Apply Ducking sidechain from target track or other tracks
+    if (clip.audio.duckingEnabled) {
+      const scEnergy = sampleProjectAudioEnergy(allClips, tracks, timelineT, {
+        excludeClipId: clip.id,
+        onlyTrackId: clip.audio.duckingSourceTrackId || 'all',
+      });
+      const targetDuck = computeDuckingGainAtTime(scEnergy, clip.audio);
+      const alpha = targetDuck < duckState ? attackAlpha : releaseAlpha;
+      duckState = duckState + (targetDuck - duckState) * alpha;
+      gain *= duckState;
+    }
+
+    const safeGain = clamp(gain, 0.0001, 4);
+    if (i === 0) gainNode.gain.setValueAtTime(safeGain, ctxT);
+    else gainNode.gain.linearRampToValueAtTime(safeGain, ctxT);
+
+    if (clip.audio.panAutoEnabled) {
+      panAutomations.push({
+        time: ctxT,
+        pan: computePanAtTime(clip.audio, localT, clip.duration),
+      });
+    }
+  }
+
+  return { panAutomations };
+}
+
 /**
  * Live playback Web Audio scheduler for real-time audio clips + effects.
  */
@@ -282,21 +589,15 @@ export class LiveAudioPlayer {
       const buf = decodedBufferCache.get(clip.mediaId);
       if (!buf) continue;
 
-      // Support audio reversal
-      let playBuf = buf;
-      if (clip.audio.reverse) {
-        const rev = ctx.createBuffer(buf.numberOfChannels, buf.length, buf.sampleRate);
-        for (let ch = 0; ch < buf.numberOfChannels; ch++) {
-          const s = buf.getChannelData(ch);
-          const d = rev.getChannelData(ch);
-          for (let i = 0; i < s.length; i++) d[i] = s[s.length - 1 - i];
-        }
-        playBuf = rev;
-      }
+      // Support audio reversal (full or custom normalized range)
+      const playBuf = clip.audio.reverse
+        ? createReversedRangeAudioBuffer(ctx, buf, clip.audio.reverseStart ?? 0, clip.audio.reverseEnd ?? 1)
+        : buf;
 
       const src = ctx.createBufferSource();
       src.buffer = playBuf;
-      const rate = clamp((clip.audio.speed || 1) * Math.pow(2, (clip.audio.pitchSemitones || 0) / 12), 0.25, 4);
+      const pitchTotalSt = (clip.audio.pitchSemitones || 0) + (clip.audio.pitchCents || 0) / 100;
+      const rate = clamp((clip.audio.speed || 1) * Math.pow(2, pitchTotalSt / 12), 0.25, 4);
       src.playbackRate.value = rate;
 
       const delayStart = Math.max(0, clip.startTime - startTime);
@@ -305,22 +606,27 @@ export class LiveAudioPlayer {
       const remaining = Math.max(0.02, clip.duration - offsetInClip);
 
       const gainNode = ctx.createGain();
-      const kfVol = getAnimatedNumber(clip.keyframes, 'audio.volume', offsetInClip, clip.audio.volume);
       const kfPan = getAnimatedNumber(clip.keyframes, 'audio.pan', offsetInClip, clip.audio.pan);
-      const baseVol = clamp(kfVol * Math.pow(10, (clip.audio.gainDb || 0) / 20), 0, 4);
-      gainNode.gain.setValueAtTime(baseVol, now + delayStart);
+      const { panAutomations } = scheduleClipEnvelopeAndDucking(
+        gainNode,
+        clip,
+        clips,
+        tracks,
+        playBuf,
+        now + delayStart,
+        offsetInClip,
+        remaining,
+        rate
+      );
 
-      if (clip.audio.fadeIn > 0 && offsetInClip < clip.audio.fadeIn) {
-        gainNode.gain.setValueAtTime(0.0001, now + delayStart);
-        gainNode.gain.linearRampToValueAtTime(baseVol, now + delayStart + (clip.audio.fadeIn - offsetInClip));
-      }
-      if (clip.audio.fadeOut > 0 && remaining > 0.05) {
-        const fadeStart = now + delayStart + Math.max(0, remaining - clip.audio.fadeOut);
-        gainNode.gain.setValueAtTime(baseVol, fadeStart);
-        gainNode.gain.linearRampToValueAtTime(0.0001, now + delayStart + remaining);
-      }
-
-      buildAudioChain(ctx, src, gainNode, { ...clip.audio, pan: kfPan }, 1);
+      buildAudioChain(
+        ctx,
+        src,
+        gainNode,
+        { ...clip.audio, pan: kfPan },
+        1,
+        { panAutomations }
+      );
       gainNode.connect(this.masterGain);
 
       try {
@@ -382,27 +688,32 @@ export async function renderOfflineAudioMix(
   for (const clip of audioClips) {
     const buf = decodedBufferCache.get(clip.mediaId!);
     if (!buf) continue;
+    const playBuf = clip.audio.reverse
+      ? createReversedRangeAudioBuffer(offline, buf, clip.audio.reverseStart ?? 0, clip.audio.reverseEnd ?? 1)
+      : buf;
+
     const src = offline.createBufferSource();
-    src.buffer = buf;
-    const rate = clamp((clip.audio.speed || 1) * Math.pow(2, (clip.audio.pitchSemitones || 0) / 12), 0.25, 4);
+    src.buffer = playBuf;
+    const pitchTotalSt = (clip.audio.pitchSemitones || 0) + (clip.audio.pitchCents || 0) / 100;
+    const rate = clamp((clip.audio.speed || 1) * Math.pow(2, pitchTotalSt / 12), 0.25, 4);
     src.playbackRate.value = rate;
 
     const envGain = offline.createGain();
-    const baseVol = clamp(clip.audio.volume * Math.pow(10, (clip.audio.gainDb || 0) / 20), 0, 4);
-    envGain.gain.setValueAtTime(baseVol, clip.startTime);
-    if (clip.audio.fadeIn > 0) {
-      envGain.gain.setValueAtTime(0.0001, clip.startTime);
-      envGain.gain.linearRampToValueAtTime(baseVol, clip.startTime + Math.min(clip.duration, clip.audio.fadeIn));
-    }
-    if (clip.audio.fadeOut > 0) {
-      const fStart = Math.max(clip.startTime, clip.startTime + clip.duration - clip.audio.fadeOut);
-      envGain.gain.setValueAtTime(baseVol, fStart);
-      envGain.gain.linearRampToValueAtTime(0.0001, clip.startTime + clip.duration);
-    }
+    const { panAutomations } = scheduleClipEnvelopeAndDucking(
+      envGain,
+      clip,
+      clips,
+      tracks,
+      playBuf,
+      clip.startTime,
+      0,
+      clip.duration,
+      rate
+    );
 
-    buildAudioChain(offline, src, envGain, clip.audio, 1);
+    buildAudioChain(offline, src, envGain, clip.audio, 1, { panAutomations });
     envGain.connect(offline.destination);
-    src.start(clip.startTime, clamp(clip.sourceStart, 0, Math.max(0, buf.duration - 0.01)), clip.duration * rate);
+    src.start(clip.startTime, clamp(clip.sourceStart, 0, Math.max(0, playBuf.duration - 0.01)), clip.duration * rate);
   }
 
   return await offline.startRendering();

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Blend,
   Box,
   Check,
@@ -44,6 +45,7 @@ import {
   renderBlendSampleCanvas,
 } from '../utils/blendModes';
 import { clamp, formatBytes, generateId } from '../utils/math';
+import { BeatEditorPanel } from './BeatEditorPanel';
 import { EffectsBrowser } from './EffectsBrowser';
 
 export type LeftTab =
@@ -56,6 +58,7 @@ export type LeftTab =
   | 'text'
   | 'studio3d'
   | 'audio'
+  | 'beats'
   | 'presets'
   | 'templates';
 
@@ -69,6 +72,7 @@ const TABS: { id: LeftTab; label: string; icon: React.ReactNode; tutorialTarget?
   { id: 'text', label: 'Text', icon: <Type className="w-3.5 h-3.5" />, tutorialTarget: 'left-tab-text' },
   { id: 'studio3d', label: '3D & Masks', icon: <Box className="w-3.5 h-3.5" />, tutorialTarget: 'left-tab-3d' },
   { id: 'audio', label: 'Audio', icon: <Music className="w-3.5 h-3.5" />, tutorialTarget: 'left-tab-audio' },
+  { id: 'beats', label: 'Beats', icon: <Activity className="w-3.5 h-3.5 text-rose-400" />, tutorialTarget: 'left-tab-beats' },
   { id: 'presets', label: 'Presets', icon: <Layers className="w-3.5 h-3.5" /> },
   { id: 'templates', label: 'Templates', icon: <ImageIcon className="w-3.5 h-3.5" /> },
 ];
@@ -1461,6 +1465,8 @@ export const LeftLibraryPanel: React.FC<{
             )}
           </div>
         )}
+
+        {activeTab === 'beats' && <BeatEditorPanel />}
 
         {activeTab === 'presets' && (
           <div className="space-y-3">

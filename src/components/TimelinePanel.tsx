@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { getProjectDuration } from '../engine/exporter';
 import { useVexora } from '../state/useVexoraStore';
-import { Clip, ClipKind, EasingType, Keyframe, MediaAsset, Track, TrackType } from '../types/vexora';
+import { BeatMarker, Clip, ClipKind, EasingType, Keyframe, MediaAsset, Track, TrackType } from '../types/vexora';
 import { EASING_DEFINITIONS, evaluateKeyframes, getKeyframePropertyLabel } from '../utils/keyframes';
 import { clamp, formatTimecode, generateId } from '../utils/math';
 import { GraphEditor } from './GraphEditor';
@@ -140,6 +140,81 @@ const TimelinePlayheadNeedle: React.FC<{
     </div>
   );
 });
+
+const TimelineBeatMarkersOverlay: React.FC<{
+  markers: BeatMarker[];
+  pxPerSec: number;
+  visStartSec: number;
+  visEndSec: number;
+  markerColor: string;
+  markerSize: number;
+  onSeek: (time: number) => void;
+  onMarkerPointerDown: (e: React.PointerEvent, marker: BeatMarker) => void;
+  onDeleteMarker: (markerId: string) => void;
+}> = React.memo(
+  ({ markers, pxPerSec, visStartSec, visEndSec, markerColor, markerSize, onSeek, onMarkerPointerDown, onDeleteMarker }) => {
+    const visible = useMemo(
+      () => markers.filter((m) => m.time >= visStartSec - 0.5 && m.time <= visEndSec + 0.5),
+      [markers, visStartSec, visEndSec]
+    );
+    if (visible.length === 0) return null;
+
+    const diamondPx = clamp(markerSize, 6, 14);
+    return (
+      <>
+        {visible.map((m) => {
+          const x = m.time * pxPerSec;
+          const color = m.color || markerColor || '#f43f5e';
+          return (
+            <React.Fragment key={m.id}>
+              {/* Vertical beat guide across all tracks */}
+              <div
+                style={{
+                  transform: `translate3d(${x.toFixed(1)}px, 28px, 0)`,
+                  backgroundColor: color,
+                  opacity: m.isStrong ? 0.34 : 0.16,
+                  width: m.isStrong ? 1.5 : 1,
+                }}
+                className="absolute top-0 bottom-0 left-0 pointer-events-none z-[12]"
+              />
+              {/* Interactive diamond handle on ruler */}
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  if (e.shiftKey) {
+                    onDeleteMarker(m.id);
+                    return;
+                  }
+                  onMarkerPointerDown(e, m);
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSeek(m.time);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteMarker(m.id);
+                }}
+                title={`${m.isStrong ? 'Strong Beat' : 'Beat'} @ ${m.time.toFixed(2)}s (Drag to align · Shift+Click or Double-Click to delete)`}
+                style={{
+                  left: x - diamondPx / 2,
+                  top: m.isStrong ? 13 : 15,
+                  width: diamondPx,
+                  height: diamondPx,
+                  backgroundColor: color,
+                }}
+                className={`absolute z-20 rotate-45 cursor-ew-resize border transition-transform hover:scale-125 ${
+                  m.isStrong ? 'border-white shadow-[0_0_6px_rgba(244,63,94,0.85)]' : 'border-black/70 opacity-90'
+                }`}
+              />
+            </React.Fragment>
+          );
+        })}
+      </>
+    );
+  }
+);
 
 interface TimelineClipCardProps {
   clip: Clip;
@@ -359,6 +434,12 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
     redo,
     pushUndoSnapshot,
     openEditorRightTab,
+    openEditorLeftTab,
+    addBeatMarkerAtPlayhead,
+    updateBeatMarker,
+    deleteBeatMarker,
+    toggleBeatSnapping,
+    autoCutClipAtBeats,
     settings,
   } = useVexora();
 
@@ -525,6 +606,11 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
 
       checkPt(0);
       checkPt(playT);
+      if (prj.beatSnapping !== false && prj.beatMarkers && prj.beatMarkers.length > 0) {
+        for (const bm of prj.beatMarkers) {
+          checkPt(bm.time);
+        }
+      }
       for (const c of prj.clips) {
         if (ignoreIds.has(c.id)) continue;
         checkPt(c.startTime);
@@ -829,6 +915,51 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
     window.addEventListener('pointerup', onUp);
   };
 
+  const startBeatMarkerDrag = useCallback(
+    (e: React.PointerEvent, marker: BeatMarker) => {
+      e.stopPropagation();
+      const prj = projectRef.current;
+      if (!prj) return;
+      const beforeSnapshot = prj;
+      const startX = e.clientX;
+      const origTime = marker.time;
+      const pxPerSecVal = timelineZoom;
+      let moved = false;
+      let pendingEv: PointerEvent | null = null;
+      let rafId = 0;
+
+      const flush = () => {
+        rafId = 0;
+        if (!pendingEv) return;
+        const nextTime = Math.max(0, origTime + (pendingEv.clientX - startX) / pxPerSecVal);
+        if (Math.abs(nextTime - origTime) > 0.002) {
+          moved = true;
+          updateBeatMarker(marker.id, { time: nextTime }, false);
+        }
+        pendingEv = null;
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        pendingEv = ev;
+        if (!rafId) rafId = requestAnimationFrame(flush);
+      };
+      const onUp = () => {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          flush();
+        }
+        if (moved) {
+          pushUndoSnapshot(beforeSnapshot);
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [timelineZoom, updateBeatMarker, pushUndoSnapshot]
+  );
+
   if (!project) return null;
 
   const pxPerSec = timelineZoom;
@@ -1085,6 +1216,49 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
             <Magnet className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Snap</span>
           </button>
+
+          <button
+            onClick={() => addBeatMarkerAtPlayhead()}
+            title="Add Beat Marker at Playhead (M · Shift+M for Strong Beat)"
+            className="min-h-[32px] px-2 py-1 rounded-lg bg-[var(--vx-surface-2)] hover:bg-rose-600/25 hover:text-rose-300 border border-[var(--vx-border)] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3 text-rose-400" />
+            <span className="hidden md:inline">Beat</span>
+          </button>
+
+          <button
+            onClick={toggleBeatSnapping}
+            title="Toggle Magnetic Snapping to Beat Markers (Free)"
+            className={`min-h-[32px] px-2 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+              project.beatSnapping !== false
+                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                : 'bg-[var(--vx-surface-2)] text-[var(--vx-text-muted)]'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">Beat Snap</span>
+          </button>
+
+          {!compact && (project.beatMarkers?.length || 0) > 0 && selectedClipId && (
+            <button
+              onClick={() => autoCutClipAtBeats(selectedClipId, false)}
+              title="Auto-Cut Selected Clip along Beat Markers (Free)"
+              className="min-h-[32px] px-2 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/40 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Scissors className="w-3 h-3" />
+              <span>Cut @ Beats</span>
+            </button>
+          )}
+
+          {!compact && (
+            <button
+              onClick={() => openEditorLeftTab('beats')}
+              title="Open Free Auto Beat Detection & Beat Editor"
+              className="min-h-[32px] px-2 py-1 rounded-lg bg-[var(--vx-surface-2)] hover:border-rose-500 border border-[var(--vx-border)] text-[11px] font-semibold text-rose-300 whitespace-nowrap"
+            >
+              Beats ({project.beatMarkers?.length || 0})
+            </button>
+          )}
 
           <select
             data-tutorial-target="timeline-add-track"
@@ -1375,6 +1549,22 @@ export const TimelinePanel: React.FC<{ compact?: boolean }> = ({ compact = false
               className="absolute top-0 bottom-0 left-0 w-px bg-cyan-400 shadow-[0_0_8px_rgba(56,189,248,0.85)] pointer-events-none z-25"
             />
           )}
+
+          {/* Viewport-Culled Interactive Beat Markers & Guides */}
+          <TimelineBeatMarkersOverlay
+            markers={project.beatMarkers || []}
+            pxPerSec={pxPerSec}
+            visStartSec={visStartSec}
+            visEndSec={visEndSec}
+            markerColor={project.beatSettings?.markerColor || '#f43f5e'}
+            markerSize={project.beatSettings?.markerSize || 8}
+            onSeek={(t) => {
+              setIsPlaying(false);
+              setCurrentTime(t);
+            }}
+            onMarkerPointerDown={startBeatMarkerDrag}
+            onDeleteMarker={deleteBeatMarker}
+          />
 
           {/* Zero-Re-Render GPU Playhead Needle */}
           <TimelinePlayheadNeedle
